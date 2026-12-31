@@ -6,21 +6,49 @@ function collectDrafts(){
     drafts.set(id,{account_id:id,enabled:row.querySelector('[data-field="enabled"]').checked,model:row.querySelector('[data-field="model"]').value.trim(),expected:row.querySelector('[data-field="expected"]').value});
   }
 }
+function accountMatcher(value) {
+  const query = value.trim().toLowerCase();
+  const parts = query.split(/[,，\s]+/).filter(Boolean);
+  if ((parts.length > 1 || query.startsWith("#")) && parts.every(part => /^#?\d+$/.test(part))) {
+    const ids = new Set(parts.map(part => part.replace(/^#/, "")));
+    return row => ids.has(row.dataset.accountId);
+  }
+  return row => row.dataset.search.includes(query);
+}
+function inAccountList(id) {
+  const updated = lastStatus?.accounts_updated_at;
+  const synced = updated ? !updated.startsWith("0001") :
+    Array.isArray(lastStatus?.accounts) && !lastStatus.accounts_error && !lastStatus.accounts_loading;
+  return !synced || accountsByID.has(id);
+}
+function currentTarget(target) {
+  return target.enabled && inAccountList(target.account_id);
+}
+function usesTerra(model, expected) {
+  return !!defaults.previous_oauth_model && model === defaults.previous_oauth_model && expected === model;
+}
+function modelLocked(id) {
+  const record = lastStatus?.state?.records?.[id];
+  return !!(record?.hold || record?.pending);
+}
 function filterAccounts(){
-  const query=$("accountSearch").value.trim().toLowerCase();
-  let visible=0;
+  const matches = accountMatcher($("accountSearch").value);
+  let visible=0, count=0, missing=0;
   for(const row of $("targets").querySelectorAll("tr[data-account-id]")){
     const selected=row.querySelector('[data-field="enabled"]').checked;
+    const current = inAccountList(Number(row.dataset.accountId));
+    if (selected && current) count++;
+    if (!current) missing++;
     row.dataset.selected=String(selected);
     const kind=$("accountFilter").value;
-    row.hidden=!row.dataset.search.includes(query)||(kind==="selected"&&!selected)||(kind==="schedulable"&&row.dataset.schedulable!=="true")||(kind==="supported"&&row.dataset.supported!=="true");
-    if(!row.hidden)visible++;
+    row.hidden=!matches(row)||(kind==="selected"&&!selected)||(kind==="schedulable"&&row.dataset.schedulable!=="true")||(kind==="supported"&&row.dataset.supported!=="true");
+    if(!row.hidden && current)visible++;
   }
   $("noResults").hidden=visible>0||accounts.length===0;
-  const count=$("targets").querySelectorAll('tr[data-selected="true"]').length;
-  $("selectionSummary").textContent=`已选择 ${count} 个 · 当前显示 ${visible} 个`;
+  const extra = missing ? " · 另有 " + missing + " 个不可见账号，未计入" : "";
+  $("selectionSummary").textContent=`已选择 ${count} 个 · 当前显示 ${visible} 个${extra}`;
   $("selectVisible").disabled=visible===0||busy;
-  $("clearSelection").disabled=count===0||busy;
+  $("clearSelection").disabled=busy||!$("targets").querySelector('tr[data-selected="true"]');
   $("applyRecommended").disabled=count===0||busy;
   $("reviewSelection").disabled=count===0;
 }
@@ -28,7 +56,9 @@ function renderAccounts() {
   if (!loaded) return;
   collectDrafts();
   const listed = new Map(accountsByID);
+  const removed = new Set(lastStatus?.cleaned_ids || []);
   for (const [id, target] of new Map([...configured, ...drafts])) {
+    if (removed.has(id) && savedConfig.auto_cleanup && !listed.has(id)) continue;
     const record = lastStatus?.state?.records?.[id];
     if (!listed.has(id) && (target.enabled || record?.hold || record?.pending)) {
       listed.set(id, {id, name: `账号 #${id}`, type: "", status: "unavailable", supported: false, missing: true});
@@ -37,7 +67,7 @@ function renderAccounts() {
   const rows = [];
   for (const account of listed.values()) {
     const recommendation = recommendedTarget(account);
-    const target = drafts.get(account.id) || {account_id: account.id, enabled: false, ...recommendation};
+    const target = drafts.get(account.id) || automatic.get(account.id) || {account_id: account.id, enabled: false, ...recommendation};
     const usable = !!account.supported && !(account.type === "apikey" && lastStatus?.api_bridge_ready === false);
     let row = accountRows.get(account.id);
     if (!row) {
@@ -90,7 +120,7 @@ function renderAccounts() {
     setText(p.title, account.name || `账号 #${account.id}`);
     setText(p.id, `#${account.id} · ${account.type === "oauth" ? "OAuth" : account.type === "apikey" ? "API Key" : account.type || "账号不可见"}`);
     const bridgeMissing = account.type === "apikey" && lastStatus?.api_bridge_ready === false;
-    setText(p.status, bridgeMissing ? "本机桥接未就绪" : account.missing ? "当前密钥不可见" : !account.supported ? "暂不支持" : account.status !== "active" ? account.status : account.schedulable ? "可调度" : "已暂停");
+    setText(p.status, automatic.has(account.id) && !bridgeMissing ? "自动加入" : bridgeMissing ? "本机桥接未就绪" : account.missing ? "当前密钥不可见" : !account.supported ? "暂不支持" : account.status !== "active" ? account.status : account.schedulable ? "可调度" : "已暂停");
     setText(p.label, target.model === recommendation.model && target.expected === recommendation.expected ? "按推荐设置" : "自定义模型");
     setText(p.caption, target.model);
     if (p.model.value !== (target.model || "")) p.model.value = target.model || "";
@@ -121,9 +151,11 @@ function renderAccounts() {
   }
   filterAccounts();
 }
-function groupIDs(){return $("group_ids").value.trim().split(/[,，\s]+/).filter(Boolean).map(Number);}
+function groupIDs(){return $("group_ids").value.trim().split(/[,，\s]+/).filter(Boolean)
+    .map(part => /^\d+$/.test(part) ? Number(part) : NaN);
+}
 function validateGroups(){const ids=groupIDs();if(ids.length>100||ids.some(id=>!Number.isSafeInteger(id)||id<=0)||new Set(ids).size!==ids.length){message("分组 ID 必须为不重复的正整数，最多 100 个",true);return false;}if(!!$("group_model").value.trim()!==!!$("group_expected").value.trim()){message("新成员请求模型与预期指纹需同时填写，或同时留空",true);return false;}return true;}
-function activeTargets(s=lastStatus){return savedConfig.group_ids?.length?(s?.group_sync_error?[]:(s?.targets||[])):Array.from(configured.values());}
+function activeTargets(s=lastStatus){return (savedConfig.group_ids?.length || savedConfig.auto_join || savedConfig.auto_cleanup)?(s?.group_sync_error?[]:(s?.targets||[])):Array.from(configured.values());}
 function readConfig(){
   collectDrafts();const c={...savedConfig};
   for(const k of bools)c[k]=$(k).checked;
@@ -132,11 +164,41 @@ function readConfig(){
   c.group_ids=groupIDs();
   if(savedConfig.manual_request_id)c.manual_request_id=savedConfig.manual_request_id;
   c.targets=Array.from(drafts.values()).filter(t=>t.enabled||(configured.has(t.account_id)&&(accountsByID.has(t.account_id)||lastStatus?.accounts_error||lastStatus?.accounts_loading))||lastStatus?.state?.records?.[t.account_id]?.hold||lastStatus?.state?.records?.[t.account_id]?.pending);
+  if (c.auto_cleanup) {
+    // An unchecked but temporarily invisible override still belongs to the host.
+    for (const target of configured.values()) {
+      if (!accountsByID.has(target.account_id) && !c.targets.some(t => t.account_id === target.account_id)) {
+        c.targets.push(target);
+      }
+    }
+  }
+  if (c.auto_join) {
+    const excluded = new Set(savedConfig.excluded_ids || []);
+    if (!savedConfig.auto_join && !c.group_ids.length) {
+      for (const a of accounts) if (!drafts.get(a.id)?.enabled) excluded.add(a.id);
+    }
+    for (const t of drafts.values()) {
+      if (t.enabled) excluded.delete(t.account_id);
+      else if (automatic.has(t.account_id)) excluded.add(t.account_id);
+    }
+    c.excluded_ids = [...excluded];
+    c.targets = c.targets.filter(t => {
+      const auto = automatic.get(t.account_id);
+      return !auto || (t.enabled && (t.model !== auto.model || t.expected !== auto.expected));
+    });
+  } else if (savedConfig.auto_join) {
+    c.excluded_ids = [];
+  }
+  if (c.auto_cleanup && savedConfig.auto_cleanup && !lastStatus?.accounts_error && !lastStatus?.accounts_loading && !hardConfigChanged()) {
+    const removed = new Set(lastStatus?.cleaned_ids || []);
+    c.targets = c.targets.filter(t => !removed.has(t.account_id));
+  }
   return c;
 }
 function fill(c){
+  if (!c.auto_join) automatic.clear();
   savedConfig=JSON.parse(JSON.stringify(c));dirty=false;
-  onboarding=!c.admin_key||(!(c.targets||[]).some(t=>t.enabled)&&!c.group_ids?.length);
+  onboarding=!c.admin_key||(!(c.targets||[]).some(t=>t.enabled)&&!c.group_ids?.length&&!c.auto_join&&!c.auto_cleanup);
   for(const k of bools)$(k).checked=!!c[k];
   for(const k of [...strings,...nums])if(k in c)$(k).value=c[k];
   $("recovery_spacing_seconds").value=c.recovery_spacing_seconds||0;

@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"github.com/cyeinfpro/ModelGuard/internal/guard"
 	v1 "github.com/cyeinfpro/ModelGuard/internal/pluginv1"
 	"net/http"
 	"net/http/httptest"
@@ -58,4 +59,34 @@ func TestDiagnosticRejectsInvalidKeyWithoutTargets(t *testing.T) {
 	if err != nil || r.Success {
 		t.Fatal("invalid key falsely passed")
 	}
+}
+
+func TestHealthCountsOnlyTargetsInLastSuccessfulDiscovery(t *testing.T) {
+	p, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.config.Targets = []guard.Target{{AccountID: 1, Enabled: true}, {AccountID: 2, Enabled: true}}
+	check := func(want int) {
+		t.Helper()
+		h, err := p.Health(context.Background(), &v1.HealthRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var status healthStatus
+		if err := json.Unmarshal([]byte(h.StatusJson), &status); err != nil {
+			t.Fatal(err)
+		}
+		if status.TargetCount != want || len(status.ConfiguredTargets) != 2 {
+			t.Fatalf("count %d, want %d, configured %d", status.TargetCount, want, len(status.ConfiguredTargets))
+		}
+	}
+	p.accountsUpdated = time.Now()
+	p.cacheAccountsLocked([]guard.AccountOption{{ID: 1}})
+	check(1)
+	p.accountsError = "timeout"
+	check(1)
+	p.accountsError = ""
+	p.cacheAccountsLocked(nil)
+	check(0)
 }

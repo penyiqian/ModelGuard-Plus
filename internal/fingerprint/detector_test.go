@@ -12,8 +12,8 @@ func TestLoadOfficialArtifact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Models()) != 64 {
-		t.Fatalf("want 64 models, got %d", len(d.Models()))
+	if len(d.Models()) != 90 {
+		t.Fatalf("want 90 models, got %d", len(d.Models()))
 	}
 	if canonicalExpected("codex/gpt-6.1-sol") != "gpt-6-astra" {
 		t.Fatal("merged-model alias broken")

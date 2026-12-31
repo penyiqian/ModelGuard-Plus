@@ -2,15 +2,37 @@
 function date(value){if(!value||value.startsWith("0001"))return "—";return new Date(value).toLocaleString("zh-CN",{hour12:false});}
 function render(s,syncTargets=false){
   if(syncTargets&&!dirty&&!busy&&Array.isArray(s.group_ids)){savedConfig.group_ids=[...s.group_ids];$("group_ids").value=s.group_ids.join(", ");}
-  const configuredTargets=s.configured_targets||(savedConfig.group_ids?.length?null:s.targets);
+  if (syncTargets && !dirty && !busy && s.auto_join !== undefined) {
+    for (const key of ["auto_join", "auto_cleanup"]) {
+      savedConfig[key] = !!s[key];
+      $(key).checked = savedConfig[key];
+    }
+    savedConfig.excluded_ids = s.excluded_ids || [];
+  }
+  const configuredTargets=s.configured_targets||(savedConfig.group_ids?.length||savedConfig.auto_join||savedConfig.auto_cleanup?null:s.targets);
   if(syncTargets&&loaded&&!dirty&&!busy&&Array.isArray(configuredTargets)&&JSON.stringify(configuredTargets)!==JSON.stringify(Array.from(configured.values()))){
     configured=new Map(configuredTargets.map(t=>[t.account_id,{...t}]));drafts=new Map(configuredTargets.map(t=>[t.account_id,{...t}]));savedConfig.targets=configuredTargets.map(t=>({...t}));
     $("targets").replaceChildren();accountSignature="";
+  }
+  if (syncTargets && !dirty && !busy) {
+    const added = (s.targets || []).filter(t => savedConfig.auto_join && t.enabled && !configured.has(t.account_id));
+    const next = new Map(added.map(t => [t.account_id, t]));
+    if (JSON.stringify([...next]) !== JSON.stringify([...automatic]) ||
+        JSON.stringify(s.cleaned_ids) !== JSON.stringify(lastStatus?.cleaned_ids)) {
+      for (const id of [...automatic.keys(), ...next.keys()]) if (!configured.has(id)) drafts.delete(id);
+      $("targets").replaceChildren();
+      accountSignature = "";
+    }
+    automatic = next;
   }
   lastStatus=s;
   const pendingGroups=s.group_sync_pending_ids||[];
   $("groupSyncStatus").hidden=!savedConfig.group_ids?.length;
   $("groupSyncStatus").textContent=savedConfig.group_ids?.length?`分组同步管理 ${s.target_count||0} 个账号${pendingGroups.length?`；${pendingGroups.length} 个新成员等待配置：${pendingGroups.join(", ")}`:""}。${s.group_sync_error||s.accounts_error?"同步未确认，当前目标数可能是上次快照；不按旧成员关系恢复。"+(s.group_sync_error||""):""}`:"";
+  const summary = $("membershipStatus");
+  summary.hidden = !savedConfig.auto_join && !savedConfig.auto_cleanup;
+  const waiting = pendingGroups.length && !savedConfig.group_ids?.length ? " · 名额不足，等待加入 " + pendingGroups.length + " 个" : "";
+  summary.textContent = "自动加入 " + automatic.size + " 个 · 已确认删除 " + (s.cleaned_ids?.length || 0) + " 个" + waiting;
   models=s.models||models;
   statusCatalog=s.status_catalog||statusCatalog;
   defaults=s.defaults||defaults;
@@ -79,19 +101,28 @@ function renderEvents(state) {
 function renderRecords(s) {
   // A failed group sync freezes execution, but is not evidence of removal.
   // Keep the last confirmed membership visible with its sync warning.
-  const targets = savedConfig.group_ids?.length && s.group_sync_error ? s.targets || [] : activeTargets(s);
-  const state = s.state || {}, saved = new Set(targets.filter(target => target.enabled).map(target => target.account_id));
+  const targets = s.group_sync_error ? s.targets || [] : activeTargets(s);
+  const state = s.state || {}, saved = new Set(targets.filter(currentTarget).map(target => target.account_id));
+  const targetsByID = new Map(targets.map(t => [t.account_id, t]));
   const selected = new Set(saved), unsaved = new Set();
   if (dirty && !savedConfig.group_ids?.length) for (const target of drafts.values()) {
-    if (target.enabled && !saved.has(target.account_id)) { selected.add(target.account_id); unsaved.add(target.account_id); }
+    if (currentTarget(target) && !saved.has(target.account_id)) { selected.add(target.account_id); unsaved.add(target.account_id); }
   }
   const all = Object.values(state.records || {});
   const records = new Map(all.filter(record => selected.has(record.account_id)).map(record => [record.account_id, record]));
-  for (const id of selected) if (!records.has(id)) records.set(id, {account_id: id, status: "unverified"});
+  for (const id of selected) {
+    const previous = records.get(id), target = targetsByID.get(id);
+    if (!previous) {
+      records.set(id, {account_id: id, status: "unverified"});
+    } else if (target && !previous.hold && !previous.pending &&
+      ((previous.model && previous.model !== target.model) || (previous.expected && previous.expected !== target.expected))) {
+      records.set(id, {account_id: id, status: "unverified", next_at: previous.next_at, changedModel: target.model});
+    }
+  }
   const rows = Array.from(records.values()).sort((a, b) => a.account_id - b.account_id);
   const active = new Map((s.active_samples || (s.active_sample ? [s.active_sample] : [])).map(sample => [sample.account_id, sample]));
   const queued = new Set(s.batch?.queued_ids || []);
-  setText($("targetCount"), s.target_count ?? saved.size);
+  setText($("targetCount"), s.accounts_error ? s.target_count ?? saved.size : saved.size);
   setText($("holdCount"), rows.filter(record => saved.has(record.account_id) && record.hold).length);
   setText($("recoverCount"), rows.filter(record => saved.has(record.account_id) && record.hold && record.recovery_passes > 0).length);
   setText($("requestCount"), s.budget?.used ?? state.requests ?? 0);
@@ -137,6 +168,10 @@ function renderRecords(s) {
       reason = s.enabled ? "已加入监测，等待后台调度" : "定时检测未开启";
       next = s.enabled ? "自动排队" : "手动检测";
     }
+    if (record.changedModel) {
+      label = "待新模型检测";
+      reason = "检测设置已更新，等待验证 " + record.changedModel;
+    }
     if (record.status === "skipped" && account?.schedulable && !record.hold) {
       label = "待自动检测";
       reason = "账号已恢复可调度，等待下一轮检查；上次：" + (record.reason || "跳过");
@@ -176,7 +211,9 @@ function renderRecords(s) {
     let row = historyRows.get(record.account_id);
     if (!row) { row = document.createElement("tr"); row.dataset.accountId = String(record.account_id); for (let i = 0; i < 4; i++) cell(row, ""); historyRows.set(record.account_id, row); }
     const label = record.pending ? "未监测 · 调度变更待核对" : record.hold ? "未监测 · 保留暂停" : statusLabel(record.status);
-    const guidance = record.hold || record.pending ? `${savedConfig.group_ids?.length ? "不在当前管理范围" : "已移除监测"}；不自动检测或恢复。${record.pending ? "保留调度变更记录，重新纳入监测后核对。" : "重新纳入监测并保存后复测。"}${record.reason ? "上次：" + record.reason : ""}` : record.reason || "—";
+    const guidance = !inAccountList(record.account_id)
+      ? "当前授权列表中不可见，已移入历史。已删除账号不会重建。"
+      : record.hold || record.pending ? `${savedConfig.group_ids?.length ? "不在当前管理范围" : "已移除监测"}；不自动检测或恢复。${record.pending ? "保留调度变更记录，重新纳入监测后核对。" : "重新纳入监测并保存后复测。"}${record.reason ? "上次：" + record.reason : ""}` : record.reason || "—";
     [accountsByID.get(record.account_id)?.name || `账号 #${record.account_id}`, label, guidance, date(record.checked_at)].forEach((value, i) => setText(row.cells[i], value));
     return row;
   });
@@ -214,12 +251,12 @@ function setStale(error){
 }
 function renderRun(s){
   const batch=s.batch,active=s.active_samples||(s.active_sample?[s.active_sample]:[]),running=!!s.batch_busy||active.length>0,run=s.state?.manual;
-  const managed=new Set(activeTargets(s).filter(target=>target.enabled).map(target=>target.account_id));
+  const managed=new Set(activeTargets(s).filter(currentTarget).map(target=>target.account_id));
   $("runPanel").dataset.status=running?"running":s.manual_queued?"queued":s.enabled?"idle":"paused";
   const connectionError=s.group_sync_error||s.accounts_error||["error","stale","needs_credentials"].includes(s.connection?.state)||s.monitoring_state==="connection_error";
   if(!runtimeReady||s.runtime_error||s.storage_error||connectionError){
     $("runPanel").dataset.status="error";$("runProgress").hidden=true;$("runCount").textContent="";
-    $("runTitle").textContent=!runtimeReady?"暂时无法同步状态":s.runtime_error?"监测服务需要修复":s.storage_error?"巡检记录暂时无法保存":s.group_sync_error?"分组同步需要处理":s.connection?.state==="needs_credentials"?"先连接管理端":"管理连接需要处理";
+    $("runTitle").textContent=!runtimeReady?"暂时无法同步状态":s.runtime_error?"监测服务需要修复":s.storage_error?"巡检记录暂时无法保存":s.group_sync_error?(savedConfig.group_ids?.length?"分组同步需要处理":"账号同步需要处理"):s.connection?.state==="needs_credentials"?"先连接管理端":"管理连接需要处理";
     $("runHint").textContent=!runtimeReady?(lastFetchError||"正在连接宿主，保留上次显示的结果。"):s.runtime_error||s.storage_error||s.group_sync_error||s.connection?.next_action||s.accounts_error||"检查管理地址和密钥，再重新加载账号。";return;
   }
   $("runProgress").hidden=!running;$("runCount").textContent="";
@@ -250,8 +287,8 @@ function renderRun(s){
     $("runPanel").dataset.status="warning";$("runTitle").textContent=s.state?.manual?.status==="interrupted"?"上次手动检测已中断":"部分账号需要重试";
     $("runHint").textContent=s.state?.manual?.status==="interrupted"?"服务重启中断了上次任务，可重新发起检测。":s.last_error||`本轮有 ${s.batch?.errors||0} 项未完成，已保留各账号结果，请查看下一步。`;return;
   }
-  $("runTitle").textContent=!s.target_count?"选择账号后开始监测":s.enabled?"自动监测已开启":"自动监测已关闭";
+  $("runTitle").textContent=!managed.size?"选择账号后开始监测":s.enabled?"自动监测已开启":"自动监测已关闭";
   const times=Object.values(s.state?.records||{}).filter(r=>managed.has(r.account_id)).map(r=>new Date(r.next_at).getTime()).filter(n=>Number.isFinite(n)&&n>0);
   const ready=new Date(s.startup_ready_at||0).getTime(),next=times.length?Math.max(Math.min(...times),ready):ready;
-  $("runHint").textContent=s.accounts_error?"账号列表同步失败，正在重试":!s.target_count?"打开管理账号，选择需要监测的账号":s.enabled?`下次检查${next>0?" · "+relativeTime(new Date(next).toISOString()):"自动排队"}`:"仍可手动检测已选择的账号";
+  $("runHint").textContent=s.accounts_error?"账号列表同步失败，正在重试":!managed.size?"打开管理账号，选择需要监测的账号":s.enabled?`下次检查${next>0?" · "+relativeTime(new Date(next).toISOString()):"自动排队"}`:"仍可手动检测已选择的账号";
 }

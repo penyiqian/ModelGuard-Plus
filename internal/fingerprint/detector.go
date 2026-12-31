@@ -81,16 +81,19 @@ type Ranker struct {
 	} `json:"positional"`
 }
 type Calibration struct {
-	Schema  string  `json:"schema"`
-	Method  string  `json:"method"`
-	Tau     float64 `json:"tau"`
-	Binding struct {
+	TransitionTau float64 `json:"transition_tau"`
+	Schema        string  `json:"schema"`
+	Method        string  `json:"method"`
+	Tau           float64 `json:"tau"`
+	Binding       struct {
 		BaseSHA256      string   `json:"base_sha256"`
 		ReferenceSHA256 string   `json:"reference_sha256"`
 		ModelIDs        []string `json:"model_ids"`
 	} `json:"binding"`
 }
 type Artifact struct {
+	Rerank                []Tensor     `json:"rerank"`
+	RerankVersion         int          `json:"rerank_version"`
 	Schema                string       `json:"schema"`
 	BaseSHA256            string       `json:"base_sha256"`
 	SourceReferenceSHA256 string       `json:"source_reference_sha256"`
@@ -112,6 +115,7 @@ type Metadata struct {
 	Models  []Model `json:"models"`
 }
 type Detector struct {
+	rerank   *shortlist
 	artifact Artifact
 	meta     Metadata
 	floats   []float32
@@ -161,6 +165,17 @@ func Decode(data, meta []byte) (*Detector, error) {
 		u := uint32(raw[i]) | uint32(raw[count+i])<<8 | uint32(raw[count*2+i])<<16 | uint32(raw[count*3+i])<<24
 		d.floats[i] = math.Float32frombits(u)
 	}
+	if artifact.RerankVersion != 2 || len(artifact.Rerank) != len(artifact.ModelIDs) {
+		return nil, errors.New("invalid rerank references")
+	}
+	packed := make([][]float64, len(artifact.Rerank))
+	for i, t := range artifact.Rerank {
+		if t.Offset < 0 || t.Len() < 1 || t.Offset > count-t.Len() {
+			return nil, errors.New("invalid rerank tensor")
+		}
+		packed[i] = d.tensor(t)
+	}
+	d.rerank = newShortlist(packed, true)
 	// Verify reference tensor dimensions and avoid corrupt/artifact poisoning.
 	for _, arr := range artifact.Ranker.References {
 		for _, t := range arr {
@@ -407,6 +422,9 @@ func (d *Detector) rankShared(numbers [][]int) ([]float64, error) {
 			return nil, errors.New("invalid ranking score")
 		}
 	}
+	if err := d.rerank.adjust(rank, numbers); err != nil {
+		return nil, err
+	}
 	return rank, nil
 }
 func (d *Detector) calibrate(rank []float64) []float64 {
@@ -422,7 +440,7 @@ func (d *Detector) calibrate(rank []float64) []float64 {
 	logits := make([]float64, len(rank))
 	maxVal := math.Inf(-1)
 	for i, s := range rank {
-		logits[i] = s * cal.Tau
+		logits[i] = s * cal.TransitionTau
 		if logits[i] > maxVal {
 			maxVal = logits[i]
 		}
@@ -500,6 +518,7 @@ func parseNumbers(raw string) []int {
 func sequenceLike(numbers [][]int) bool {
 	autocorr := []float64{}
 	steps := []float64{}
+	nearby := []float64{}
 	for _, nums := range numbers {
 		n := len(nums)
 		if n < 5 {
@@ -525,8 +544,18 @@ func sequenceLike(numbers [][]int) bool {
 		}
 		autocorr = append(autocorr, lag1/float64(n-1)/variance)
 		steps = append(steps, small/float64(n-1))
+		closePairs, pairs := 0, 0
+		for lag := 1; lag <= 3; lag++ {
+			for i := lag; i < n; i++ {
+				if math.Abs(vv[i]-vv[i-lag]) <= 20 {
+					closePairs++
+				}
+				pairs++
+			}
+		}
+		nearby = append(nearby, float64(closePairs)/float64(pairs))
 	}
-	return median(autocorr) <= -.23 && median(steps) <= .05
+	return median(autocorr) <= -.23 || median(steps) <= .05 || median(nearby) <= .085
 }
 func canonicalExpected(raw string) string { return metadata.CanonicalExpected(raw) }
 
@@ -572,6 +601,9 @@ func (d *Detector) AnalyzeWithOptions(outputs []Output, expectedModel string, op
 		}
 		if len(numbers[i]) >= min {
 			result.Used++
+			if o.ExpectedCount > 0 && o.ExpectedCount < len(numbers[i]) {
+				numbers[i] = numbers[i][:o.ExpectedCount]
+			}
 		}
 	}
 	if result.Used != 3 {
@@ -637,7 +669,7 @@ func validateCalibration(a Artifact) error {
 	if !validArtifactHash(a.BaseSHA256) || !validArtifactHash(a.SourceReferenceSHA256) {
 		return errors.New("detector calibration hash binding missing or invalid")
 	}
-	if c == nil || c.Schema != "shared-confidence-v2" || c.Method != "ranking-temperature" || math.IsNaN(c.Tau) || math.IsInf(c.Tau, 0) || c.Tau < .001 || c.Tau > 1000 {
+	if c == nil || c.Schema != "shared-confidence-v2" || c.Method != "ranking-temperature" || math.IsNaN(c.Tau) || math.IsInf(c.Tau, 0) || c.Tau < .001 || c.Tau > 1000 || !(c.TransitionTau >= .001 && c.TransitionTau <= 1000) {
 		return errors.New("detector calibration missing or invalid")
 	}
 	if c.Binding.BaseSHA256 != a.BaseSHA256 || c.Binding.ReferenceSHA256 != a.SourceReferenceSHA256 || len(c.Binding.ModelIDs) != len(a.ModelIDs) || len(a.ModelIDs) == 0 {

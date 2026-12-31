@@ -28,7 +28,7 @@ test('external pauses on enabled targets are eligible for managed retesting',asy
  state.accounts[0].status='disabled';w.document.getElementById('refresh').click();await tick();
  assert.match(w.document.querySelector('#records tr[data-account-id="1"]').cells[3].textContent,/非 active.*保留宿主状态/);
  state.accounts=[];w.document.getElementById('refresh').click();await tick();
- assert.match(w.document.querySelector('#records tr[data-account-id="1"]').cells[3].textContent,/已删除账号不会重建/);
+ assert.match(w.document.querySelector('#historyRecords tr[data-account-id="1"]').cells[2].textContent,/已删除账号不会重建/);
  dom.window.close();
 });
 test('bridge loads native config and renders status without interpreting upstream HTML',async()=>{const {dom,w,calls}=await setup();assert.equal(w.document.getElementById('auto_recover').checked,true);assert.equal(w.document.getElementById('holdCount').textContent,'1');assert.equal(w.document.querySelectorAll('#records img').length,0);assert.match(w.document.getElementById('records').textContent,/<img src=x/);assert(calls.some(x=>x.type==='plugin.status'));assert(calls.some(x=>x.type==='config.load'));dom.window.close();});
@@ -325,7 +325,7 @@ test('group config saves explicit IDs and templates without persisting dynamic t
  dom.window.close();
 });
 test('group validation rejects invalid IDs and partial templates without host writes',async()=>{
- for(const invalid of ['0','12,12','9007199254740992']){
+ for(const invalid of ['0','1e2','0x10','1.0','12,12','9007199254740992']){
   const {dom,w,calls}=await setup();w.document.getElementById('group_ids').value=invalid;
   w.document.getElementById('configForm').dispatchEvent(new w.Event('submit',{cancelable:true}));await tick();
   assert.equal(calls.filter(c=>c.type==='config.save').length,0);assert.match(w.document.getElementById('message').textContent,/分组/);dom.window.close();
@@ -357,4 +357,21 @@ test('group sync errors cannot appear as a ready recovery despite healthy connec
  assert.equal(w.document.querySelector('#records tr[data-account-id="1"]'),null);
  assert.match(w.document.querySelector('#historyRecords tr[data-account-id="1"]').textContent,/不在当前管理范围.*不自动检测或恢复/);
  dom.window.close();
+});
+
+test('account and monitor search accept exact ID lists', async () => {
+  const {dom,w} = await setup();
+  try {
+    for (const [input, table] of [['accountSearch','targets'], ['monitorSearch','records']]) {
+      const field = w.document.getElementById(input);
+      const row = w.document.querySelector('#' + table + ' tr[data-account-id="1"]');
+      for (const [query, hidden] of [['#1',false], ['#11',true], ['2， #1',false], ['11,2',true]]) {
+        field.value = query;
+        field.dispatchEvent(new w.Event('input'));
+        assert.equal(row.hidden, hidden, input + query);
+      }
+    }
+  } finally {
+    dom.window.close();
+  }
 });

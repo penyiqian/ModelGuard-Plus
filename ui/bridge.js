@@ -46,6 +46,9 @@ async function refresh(force=false){
     const r=await send("plugin.status");
     if(sequence!==refreshSequence||epoch!==stateEpoch)return;
     const s=snapshot(r.result);runtimeReady=true;lastFetchError="";lastRefresh=Date.now();render(s,true);
+    if (s.cleaned_ids?.length && savedConfig.auto_cleanup && !dirty && !busy && !manualBusy && !batchBusy && !s.accounts_loading && !s.accounts_error && !s.group_sync_error) {
+      await pruneDeleted(s, sequence, epoch);
+    }
   }catch(e){if(sequence===refreshSequence&&epoch===stateEpoch)setStale(e.message);}
   finally{if(sequence===refreshSequence)polling=false;}
 }
@@ -73,4 +76,38 @@ async function discover(button){
     await refresh(true);
   }catch(e){message(e.message,true);await refresh(true);}
   finally{busy=false;button.removeAttribute("aria-busy");updateControls();}
+}
+
+function sameSelections(left, right) {
+  if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+  const byID = new Map(left.map(t => [t.account_id, t]));
+  return right.every(t => {
+    const saved = byID.get(t.account_id);
+    return saved && saved.enabled === t.enabled && saved.model === t.model && saved.expected === t.expected;
+  });
+}
+
+// Only remove entries from the same saved configuration that discovery checked.
+async function pruneDeleted(status, sequence, epoch) {
+  const removed = new Set(status.cleaned_ids);
+  const {config} = await send("config.load");
+  if (dirty || busy || sequence !== refreshSequence || epoch !== stateEpoch || !config?.auto_cleanup ||
+      config.admin_url !== savedConfig.admin_url || config.admin_key !== savedConfig.admin_key ||
+      !sameSelections(config.targets, savedConfig.targets) ||
+      !sameSelections(config.targets, status.configured_targets) ||
+      status.manual_pending || status.stop_pending || status.manual_queued) return;
+  const targets = (config.targets || []).filter(t => !removed.has(t.account_id));
+  if (targets.length === (config.targets || []).length) return;
+  busy = true;
+  stateEpoch++;
+  updateControls();
+  try {
+    const next = {...config, targets, manual_request_id:"", stop_request_id:""};
+    const saved = await send("config.save", {config: next});
+    fill(saved.config || next);
+    message("已清理 " + (config.targets.length - targets.length) + " 个已删除账号，历史记录已保留");
+  } finally {
+    busy = false;
+    updateControls();
+  }
 }

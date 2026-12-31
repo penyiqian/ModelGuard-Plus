@@ -1,9 +1,9 @@
 "use strict";
 function filterRecords(){
-  const query=$("monitorSearch").value.trim().toLowerCase(),kind=$("monitorFilter").value;
+  const matches = accountMatcher($("monitorSearch").value),kind=$("monitorFilter").value;
   let total=0,visible=0;
   for(const row of $("records").querySelectorAll("tr[data-account-id]")){
-    total++;row.hidden=!row.dataset.search.includes(query)||(kind==="held"&&row.dataset.held!=="true")||(kind==="active"&&row.dataset.active!=="true")||(kind==="attention"&&row.dataset.attention!=="true");if(!row.hidden)visible++;
+    total++;row.hidden=!matches(row)||(kind==="held"&&row.dataset.held!=="true")||(kind==="active"&&row.dataset.active!=="true")||(kind==="attention"&&row.dataset.attention!=="true");if(!row.hidden)visible++;
   }
   $("monitorToolbar").hidden=!total;
   $("monitorSummary").textContent=total?(visible===total?`${total} 个账号`:`显示 ${visible} / ${total} 个账号`):"";
@@ -18,7 +18,7 @@ function openStep(id,focusID){
 function readinessBlock(){
   if(lastStatus?.runtime_error)return lastStatus.runtime_error;
   if(lastStatus?.storage_error)return lastStatus.storage_error;
-  const selected=Array.from(drafts.values()).filter(t=>t.enabled).map(t=>t.account_id);
+  const selected=Array.from(drafts.values()).filter(currentTarget).map(t=>t.account_id);
   const checks=(lastStatus?.readiness?.checks||[]).filter(check=>check.state==="blocked");
   const global=checks.find(check=>!check.account_ids?.length&&!(check.code==="targets_required"&&selected.length));
   if(global)return global.next_action||global.message||"检测准备尚未完成";
@@ -29,7 +29,12 @@ function readinessBlock(){
 }
 function updateFlow(){
   const groupMode=groupIDs().length>0;
-  const count=groupMode?(lastStatus?.target_count||0):Array.from(drafts.values()).filter(t=>t.enabled).length;
+  const terraTemplate = groupMode && usesTerra($("group_model").value.trim(), $("group_expected").value.trim());
+  const terraTarget = Array.from(drafts.values()).some(t => currentTarget(t) &&
+    accountsByID.get(t.account_id)?.type === "oauth" && usesTerra(t.model, t.expected));
+  $("upgradeTerra").hidden = defaults.oauth_model !== defaults.oauth_expected || !models.some(m => m.id === defaults.oauth_expected) || !(terraTemplate || terraTarget);
+  $("upgradeTerra").disabled = busy || manualBusy || batchBusy || !!lastStatus?.accounts_error || !!lastStatus?.accounts_loading;
+  const count=groupMode?(lastStatus?.target_count||0):Array.from(drafts.values()).filter(currentTarget).length;
   const hasConnection=!!lastStatus&&Object.prototype.hasOwnProperty.call(lastStatus,"connection");
   const checked=lastStatus?.accounts_checked_at;
   const legacyChecked=typeof checked==="string"&&!checked.startsWith("0001")&&Number.isFinite(Date.parse(checked))&&Date.parse(checked)>0;
@@ -43,7 +48,7 @@ function updateFlow(){
   $("stepReview").dataset.current=String(step===3);
   $("stepConnectHint").textContent=connected?"管理端已连接":"填写地址与访问密钥";
   $("stepAccountsHint").textContent=count?`已选择 ${count} 个账号`:"使用推荐的检测设置";
-  $("startSetup").hidden=!onboarding;$("save").hidden=onboarding&&!groupMode;$("runNow").hidden=onboarding;
+  $("startSetup").hidden=!onboarding;$("save").hidden=onboarding&&!groupMode&&!$("auto_join").checked&&!$("auto_cleanup").checked;$("runNow").hidden=onboarding;
   $("startSetup").disabled=busy||manualBusy||batchBusy||!runtimeReady||(!count&&!groupMode)||!connected||!!blocked;
   $("startSetup").title=blocked||(!connected?"先保存连接并验证管理端":"保存账号后开始首次检测");
   $("reviewSelection").hidden=!onboarding;

@@ -20,6 +20,10 @@ type Target struct {
 	Enabled   bool   `json:"enabled"`
 }
 type Config struct {
+	AutoJoin    bool    `json:"auto_join,omitempty"`
+	AutoCleanup bool    `json:"auto_cleanup,omitempty"`
+	ExcludedIDs []int64 `json:"excluded_ids,omitempty"`
+
 	GroupIDs               []int64  `json:"group_ids,omitempty"`
 	GroupModel             string   `json:"group_model,omitempty"`
 	GroupExpected          string   `json:"group_expected,omitempty"`
@@ -42,6 +46,10 @@ type Config struct {
 	TimeoutSeconds         int      `json:"timeout_seconds"`
 	DailyRequests          int      `json:"daily_requests"`
 	Targets                []Target `json:"targets"`
+}
+
+func (c Config) SyncMembership() bool {
+	return len(c.GroupIDs) > 0 || c.AutoJoin || c.AutoCleanup
 }
 
 func DefaultConfig() Config {
@@ -86,6 +94,14 @@ func ParseConfig(raw []byte, detector *fingerprint.Detector) (Config, error) {
 	}
 	if len(c.ManualRequestID) > 64 || len(c.StopRequestID) > 64 {
 		return c, errors.New("检测请求标识过长")
+	}
+	if len(c.ExcludedIDs) > 10000 {
+		return c, errors.New("自动加入排除名单超过 10000 个账号")
+	}
+	for _, id := range c.ExcludedIDs {
+		if id <= 0 {
+			return c, errors.New("排除账号 ID 必须为正整数")
+		}
 	}
 	if len(c.Targets) > 100 {
 		return c, errors.New("最多配置 100 个账号")

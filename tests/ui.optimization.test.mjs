@@ -201,3 +201,38 @@ test('continuous scheduling shows a time window without a false completion perce
   assert.equal(w.document.getElementById('runCount').textContent, '1 个进行中');
   dom.window.close();
 });
+
+test('Terra upgrade respects holds, custom mappings and API keys, then saves Astra', async () => {
+  const terra = 'gpt-6.1-terra', astra = 'gpt-6.3-astra';
+  const targets = [1,2,3,4].map(account_id => ({account_id, enabled:true, model: account_id === 3 ? 'custom' : terra, expected:terra}));
+  const accounts = targets.map(({account_id:id}) => ({id, name:String(id), type:id === 4 ? 'apikey' : 'oauth', supported:true, status:'active'}));
+  const models = [terra, astra].map(id => ({id, display_name:id}));
+  const defaults = {previous_oauth_model: terra, oauth_model: astra, oauth_expected: astra};
+  const {dom,w,calls} = await setup({config:{targets}, state:{accounts, models, defaults}});
+  try {
+    const button = w.document.getElementById('upgradeTerra');
+    assert.equal(button.hidden, false);
+    button.click();
+    assert.equal(calls.some(c => c.type === 'config.save'), false);
+    w.document.getElementById('save').click();
+    await tick();
+    const saved = calls.find(c => c.type === 'config.save').config.targets;
+    assert.deepEqual(Array.from(saved, t => [t.model,t.expected]), [[terra,terra],[astra,astra],['custom',terra],[terra,terra]]);
+  } finally {
+    dom.window.close();
+  }
+});
+
+test('a saved change of model hides the previous pass until the next sample', async () => {
+  const model = 'gpt-6.3-astra';
+  const targets = [{account_id:1, enabled:true, model, expected:model}];
+  const old = {account_id:1, status:'passed', model:'gpt-6.1-terra', analysis:{predicted:'gpt-6.1-terra'}};
+  const {dom,w} = await setup({config:{targets}, state:{state:{records:{1:old}}}});
+  try {
+    const row = w.document.querySelector('#records tr[data-account-id="1"]');
+    assert.equal(row.querySelector('.tag').textContent, '待新模型检测');
+    assert.ok(!row.textContent.includes('terra'));
+  } finally {
+    dom.window.close();
+  }
+});

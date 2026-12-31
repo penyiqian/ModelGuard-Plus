@@ -38,6 +38,7 @@ type Plugin struct {
 	cancel               context.CancelFunc
 	done                 chan struct{}
 	pool                 guard.ClientPool
+	cleanedIDs           []int64
 	groupSyncPending     []int64
 	groupSyncError       string
 	accounts             []guard.AccountOption
@@ -142,7 +143,12 @@ func (p *Plugin) refreshAccounts(ctx context.Context, c guard.Config) (int, erro
 		p.accountsLoading = true
 	}
 	p.mu.Unlock()
-	accounts, err := guard.NewAdmin(c).ListAccounts(ctx)
+	admin := guard.NewAdmin(c)
+	accounts, err := admin.ListAccounts(ctx)
+	var cleaned []int64
+	if err == nil && c.AutoCleanup {
+		cleaned = confirmedDeleted(ctx, admin, c.Targets, accounts)
+	}
 	p.discoveryMu.Lock()
 	defer p.discoveryMu.Unlock()
 	p.mu.Lock()
@@ -161,9 +167,10 @@ func (p *Plugin) refreshAccounts(ctx context.Context, c guard.Config) (int, erro
 		current.ManualRequestID = ""
 		base.StopRequestID = ""
 		current.StopRequestID = ""
-		syncGroups := len(c.GroupIDs) > 0 && reflect.DeepEqual(base, current)
+		syncGroups := c.SyncMembership() && reflect.DeepEqual(base, current)
 		if err != nil {
 			p.accountsError = err.Error()
+			p.cleanedIDs = nil
 			if syncGroups {
 				engine := p.engine
 				p.mu.Unlock()
@@ -177,16 +184,22 @@ func (p *Plugin) refreshAccounts(ctx context.Context, c guard.Config) (int, erro
 			}
 		} else {
 			p.cacheAccountsLocked(accounts)
+			p.cleanedIDs = nil
 			p.accountsError = ""
 			p.accountsUpdated = time.Now().UTC()
 			if syncGroups {
-				targets, pending, syncErr := guard.TargetsForGroups(c, accounts)
 				engine := p.engine
-				if syncErr == nil && engine != nil {
+				var pending []int64
+				var syncErr error
+				if engine != nil {
 					// Control paths may call back into host identity under p.mu.
 					// Never wait for an engine control lock while holding p.mu.
 					p.mu.Unlock()
-					syncErr = engine.UpdateManagedTargets(targets)
+					var targets []guard.Target
+					targets, pending, syncErr = engine.DiscoverTargets(c, accounts)
+					if syncErr == nil {
+						syncErr = engine.UpdateManagedTargets(targets)
+					}
 					p.mu.Lock()
 				}
 				if p.accountsEpoch != epoch || p.engine != engine {
@@ -206,6 +219,7 @@ func (p *Plugin) refreshAccounts(ctx context.Context, c guard.Config) (int, erro
 				} else {
 					p.groupSyncError = ""
 					p.groupSyncPending = pending
+					p.cleanedIDs = cleaned
 				}
 			}
 		}
@@ -263,7 +277,7 @@ func (p *Plugin) ApplyConfig(ctx context.Context, r *v1.ApplyConfigRequest) (*v1
 		return &v1.ApplyConfigResponse{Message: "请先保存检测账号，或等待当前检测完成"}, nil
 	}
 	actionOnly := reflect.DeepEqual(withoutActions(old), withoutActions(c))
-	needsEngine := c.Enabled || len(c.Targets) > 0 || len(c.GroupIDs) > 0
+	needsEngine := c.Enabled || len(c.Targets) > 0 || c.SyncMembership()
 	if done != nil && sameRuntimeAuthority(old, c) && (engine != nil || !needsEngine) {
 		// Discovery performs network I/O before this lock. Serialize only its
 		// commit with a soft config commit, so old membership cannot overwrite
@@ -280,6 +294,9 @@ func (p *Plugin) ApplyConfig(ctx context.Context, r *v1.ApplyConfigRequest) (*v1
 		p.saveCommandsLocked(old, c)
 		if !actionOnly {
 			p.accountsEpoch++
+			p.cleanedIDs = nil
+			p.groupSyncError = ""
+			p.groupSyncPending = nil
 			p.discoveryFailures = 0
 			p.discoverySuspended = false
 			p.discoveryInterval = baseDiscoveryInterval(c)
@@ -340,7 +357,7 @@ func (p *Plugin) start(c guard.Config) (*guard.Engine, error) {
 	// Keep existing ownership/history visible even after the last target is
 	// deselected. An unconfigured fresh installation need not create a store.
 	_, stateErr := os.Stat(filepath.Join(c.DataDir, "state.json"))
-	if c.Enabled || len(c.Targets) > 0 || len(c.GroupIDs) > 0 || !os.IsNotExist(stateErr) {
+	if c.Enabled || len(c.Targets) > 0 || c.SyncMembership() || !os.IsNotExist(stateErr) {
 		admin := guard.NewAdmin(c)
 		enrich := func(ctx context.Context, a *guard.Account, fresh bool) error {
 			if a.Type == "apikey" {
@@ -380,6 +397,7 @@ func (p *Plugin) start(c guard.Config) (*guard.Engine, error) {
 	p.done = done
 	p.runtimeError = ""
 	p.accountsEpoch++
+	p.cleanedIDs = nil
 	p.groupSyncPending = nil
 	p.groupSyncError = ""
 	p.accountsLoading = strings.TrimSpace(c.AdminKey) != ""
@@ -455,6 +473,11 @@ func (p *Plugin) TestConfig(ctx context.Context, r *v1.TestConfigRequest) (*v1.T
 			meta["code"] = "runtime_unavailable"
 			return p.testResponse(start, false, "监测服务尚未就绪，请先选择账号并保存", meta), nil
 		}
+		if c.SyncMembership() {
+			if _, err := p.refreshAccounts(ctx, c); err != nil {
+				return p.testResponse(start, false, err.Error(), meta), nil
+			}
+		}
 		if err := engine.RequestManual(request); err != nil {
 			meta["code"] = "manual_not_accepted"
 			return p.testResponse(start, false, err.Error(), meta), nil
@@ -483,6 +506,9 @@ func (p *Plugin) TestConfig(ctx context.Context, r *v1.TestConfigRequest) (*v1.T
 		return p.testResponse(start, false, err.Error(), meta), nil
 	}
 	selected := 0
+	if configMatches && engine != nil && c.SyncMembership() {
+		c.Targets = engine.ManagedTargets()
+	}
 	for _, t := range c.Targets {
 		if t.Enabled {
 			selected++
@@ -517,6 +543,7 @@ func (p *Plugin) Close() {
 	p.pendingManual = ""
 	p.pendingStop = ""
 	p.accountsEpoch++
+	p.cleanedIDs = nil
 	p.groupSyncPending = nil
 	p.groupSyncError = ""
 	p.accountsLoading = false

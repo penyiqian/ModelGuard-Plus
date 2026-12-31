@@ -11,6 +11,7 @@ import (
 
 func cloneConfig(c Config) Config {
 	c.Targets = append([]Target(nil), c.Targets...)
+	c.ExcludedIDs = slices.Clone(c.ExcludedIDs)
 	c.GroupIDs = append([]int64(nil), c.GroupIDs...)
 	return c
 }
@@ -53,11 +54,11 @@ func (e *Engine) UpdateConfig(c Config) error {
 		return errors.New("配置值超出允许范围")
 	}
 	c = cloneConfig(c)
-	groupChanged := !slices.Equal(old.GroupIDs, c.GroupIDs) || old.GroupModel != c.GroupModel || old.GroupExpected != c.GroupExpected || !slices.Equal(old.Targets, c.Targets)
+	groupChanged := old.AutoJoin != c.AutoJoin || old.AutoCleanup != c.AutoCleanup || !slices.Equal(old.ExcludedIDs, c.ExcludedIDs) || !slices.Equal(old.GroupIDs, c.GroupIDs) || old.GroupModel != c.GroupModel || old.GroupExpected != c.GroupExpected || !slices.Equal(old.Targets, c.Targets)
 	// Preserve old membership long enough to invalidate removed generations.
 	oldTargets := append([]Target(nil), e.targetsLocked()...)
 	e.Config = c
-	if len(c.GroupIDs) == 0 {
+	if !c.SyncMembership() {
 		next := append([]Target{}, c.Targets...)
 		sort.Slice(next, func(i, j int) bool { return next[i].AccountID < next[j].AccountID })
 		if !e.managedTargetsSet {

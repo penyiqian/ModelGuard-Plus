@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/cyeinfpro/ModelGuard/internal/fingerprint"
+	"github.com/cyeinfpro/ModelGuard/internal/metadata"
 	"io"
 	"net"
 	"net/http"
@@ -355,7 +356,7 @@ func TestOAuthProbePinsIdentityAndCustomChallenge(t *testing.T) {
 			t.Error("bad JSON")
 		}
 		raw, _ := json.Marshal(body)
-		if !strings.Contains(string(raw), challenge) || body["model"] != "terra" {
+		if !strings.Contains(string(raw), challenge) || body["model"] != "gpt-6.3-astra" {
 			t.Error("probe model or prompt not preserved")
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -375,12 +376,12 @@ func TestOAuthProbePinsIdentityAndCustomChallenge(t *testing.T) {
 		}
 		return Identity{Token: "host-token", Headers: http.Header{"Chatgpt-Account-Id": []string{"upstream-123"}}}, nil
 	}}
-	a := Account{ID: 123, Type: "oauth", Credentials: map[string]any{"model_mapping": map[string]any{"terra": "mapped-terra"}}}
-	out, err := p.Sample(context.Background(), a, Target{Model: "terra"}, challenge)
+	a := Account{ID: 123, Type: "oauth", Credentials: map[string]any{"model_mapping": map[string]any{metadata.Defaults.OAuthModel: "mapped-astra"}}}
+	out, err := p.Sample(context.Background(), a, Target{Model: metadata.Defaults.OAuthModel}, challenge)
 	if err != nil || out != "3, 8, 42" {
 		t.Fatalf("%q %v", out, err)
 	}
-	if _, err = p.Sample(context.Background(), a, Target{Model: "terra"}, challenge); err != nil {
+	if _, err = p.Sample(context.Background(), a, Target{Model: metadata.Defaults.OAuthModel}, challenge); err != nil {
 		t.Fatal(err)
 	}
 	if len(connections) != 2 || connections[0] == connections[1] {

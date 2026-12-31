@@ -30,11 +30,12 @@ type PluginMetadata struct {
 	UI           map[string]string `json:"ui"`
 }
 type ModelDefaults struct {
-	OAuthModel    string            `json:"oauth_model"`
-	OAuthExpected string            `json:"oauth_expected"`
-	APIModel      string            `json:"api_model"`
-	APIExpected   string            `json:"api_expected"`
-	Aliases       map[string]string `json:"model_aliases"`
+	PreviousOAuthModel string            `json:"previous_oauth_model"`
+	OAuthModel         string            `json:"oauth_model"`
+	OAuthExpected      string            `json:"oauth_expected"`
+	APIModel           string            `json:"api_model"`
+	APIExpected        string            `json:"api_expected"`
+	Aliases            map[string]string `json:"model_aliases"`
 }
 
 var Plugin PluginMetadata

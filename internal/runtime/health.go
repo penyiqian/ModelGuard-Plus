@@ -17,6 +17,11 @@ import (
 // its snapshot cache; discovery owns the account list cache. No float64 maps
 // are created from either JSON document just to add runtime status fields.
 type healthStatus struct {
+	AutoJoin    bool    `json:"auto_join"`
+	AutoCleanup bool    `json:"auto_cleanup"`
+	ExcludedIDs []int64 `json:"excluded_ids"`
+
+	CleanedIDs               []int64                           `json:"cleaned_ids,omitempty"`
 	StatusVersion            int                               `json:"status_version"`
 	ObservedAt               time.Time                         `json:"observed_at"`
 	Connection               ConnectionStatus                  `json:"connection"`
@@ -85,6 +90,7 @@ func (p *Plugin) Health(ctx context.Context, _ *v1.HealthRequest) (*v1.HealthRes
 	encodedCount, modelsRaw := p.accountsEncodedCount, p.modelsEncoded
 	listError, loading, updated, checked := p.accountsError, p.accountsLoading, p.accountsUpdated, p.accountsChecked
 	pending, pendingStop, runtimeError := p.pendingManual, p.pendingStop, p.runtimeError
+	cleaned := p.cleanedIDs
 	groupPending, groupError := append([]int64{}, p.groupSyncPending...), p.groupSyncError
 	interval, suspended := p.discoveryInterval, p.discoverySuspended
 	p.mu.RUnlock()
@@ -108,7 +114,8 @@ func (p *Plugin) Health(ctx context.Context, _ *v1.HealthRequest) (*v1.HealthRes
 	bridge := p.bridgeStatus(ctx, cfg.DataDir)
 	count := 0
 	for _, t := range cfg.Targets {
-		if t.Enabled {
+		_, visible := index[t.AccountID]
+		if t.Enabled && (updated.IsZero() || visible) {
 			count++
 		}
 	}
@@ -129,7 +136,8 @@ func (p *Plugin) Health(ctx context.Context, _ *v1.HealthRequest) (*v1.HealthRes
 		}
 	}
 	status := healthStatus{
-		StatusVersion: 3, ObservedAt: now, Connection: connection,
+		AutoJoin: cfg.AutoJoin, AutoCleanup: cfg.AutoCleanup, ExcludedIDs: cfg.ExcludedIDs,
+		CleanedIDs: cleaned, StatusVersion: 3, ObservedAt: now, Connection: connection,
 		Readiness:    readinessStatusWithIndex(cfg, index, connection, host, bridge, runtimeError),
 		RuntimeError: runtimeError, ManualPending: pending != "", ManualRequestID: cfg.ManualRequestID,
 		StopPending: pendingStop != "", StopRequestID: cfg.StopRequestID,

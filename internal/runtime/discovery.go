@@ -16,7 +16,7 @@ const (
 )
 
 func baseDiscoveryInterval(c guard.Config) time.Duration {
-	if len(c.GroupIDs) > 0 {
+	if c.SyncMembership() {
 		return groupDiscoveryInterval
 	}
 	return manualDiscoveryInterval
@@ -124,4 +124,28 @@ func (p *Plugin) discoveryLoop(ctx context.Context, _ guard.Config) {
 			}
 		}
 	}
+}
+
+// A missing list entry may be a permissions change. Only a separate account
+// lookup returning HTTP 404 permits pruning the host's saved selection.
+func confirmedDeleted(ctx context.Context, admin *guard.AdminClient, targets []guard.Target, accounts []guard.AccountOption) []int64 {
+	visible := make(map[int64]bool, len(accounts))
+	for _, a := range accounts {
+		visible[a.ID] = true
+	}
+	var deleted []int64
+	for _, t := range targets {
+		if visible[t.AccountID] {
+			continue
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		_, err := admin.Account(ctx, t.AccountID)
+		var failure *guard.AdminHTTPError
+		if errors.As(err, &failure) && failure.StatusCode == 404 {
+			deleted = append(deleted, t.AccountID)
+		}
+	}
+	return deleted
 }

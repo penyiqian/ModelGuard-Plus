@@ -9,6 +9,9 @@ function markDirty(){
 }
 $("configForm").addEventListener("input",e=>{if(!["accountSearch","accountFilter"].includes(e.target.id))markDirty();});
 $("configForm").addEventListener("change",e=>{if(!["accountSearch","accountFilter"].includes(e.target.id))markDirty();});
+$("group_ids").addEventListener("invalid", () => {
+  message("分组 ID 只能填写正整数，请用逗号或空格分隔", true);
+});
 $("accountSearch").oninput=filterAccounts;$("accountFilter").onchange=filterAccounts;
 $("selectVisible").onclick=()=>{for(const row of $("targets").querySelectorAll("tr[data-account-id]")){const box=row.querySelector('[data-field="enabled"]');if(!row.hidden&&!box.disabled)box.checked=true;}markDirty();};
 $("clearSelection").onclick=()=>{for(const box of $("targets").querySelectorAll('[data-field="enabled"]'))if(!box.disabled)box.checked=false;markDirty();};
@@ -51,8 +54,13 @@ $("stopNow").onclick=async()=>{
 };
 async function saveConfig(){
   if(!validateGroups())throw new Error("请修正分组或新成员模板配置");
+  if ($("auto_join").checked && !savedConfig.auto_join && !groupIDs().length &&
+      (!Array.isArray(lastStatus?.accounts) || lastStatus.accounts_loading || lastStatus.accounts_error ||
+       lastStatus.accounts_updated_at?.startsWith("0001") || hardConfigChanged())) {
+    throw new Error("请先保存连接并成功加载账号，再开启自动加入");
+  }
   const draft=readConfig(),current=await send("config.load"),config={...(current.config||{})};
-  for(const key of [...bools,...strings,...nums,"targets","group_ids"])if(JSON.stringify(draft[key])!==JSON.stringify(savedConfig[key]))config[key]=draft[key];
+  for(const key of [...bools,...strings,...nums,"targets","group_ids","excluded_ids"])if(JSON.stringify(draft[key])!==JSON.stringify(savedConfig[key]))config[key]=draft[key];
   const r=await send("config.save",{config});fill(r.config||config);
 }
 $("configForm").onsubmit=async e=>{
@@ -67,7 +75,7 @@ $("runNow").onclick=async()=>{
   if(!$("configForm").reportValidity())return;
   if(!validateGroups())return;
   const draft=readConfig(),wasOnboarding=onboarding;
-  if(!draft.targets.some(t=>t.enabled)&&!draft.group_ids.length){message("请先勾选至少一个检测账号",true);$("accountSearch").focus();return;}
+  if(!draft.targets.some(currentTarget)&&!draft.group_ids.length&&!(draft.auto_join&&automatic.size)){message("请先勾选至少一个检测账号",true);$("accountSearch").focus();return;}
   busy=true;stateEpoch++;updateControls();
   try{
     if(dirty)await saveConfig();
@@ -97,11 +105,46 @@ $("stepReview").onclick=()=>openStep("reviewSection","enabled");
 $("reviewSelection").onclick=()=>openStep("reviewSection","enabled");
 $("discard").onclick=()=>{fill(savedConfig);message("已撤销尚未保存的修改");};
 $("startSetup").onclick=()=>$("runNow").click();
-$("applyRecommended").onclick=()=>{
+function updateSelectedModels(upgrade) {
   collectDrafts();
-  for(const a of accounts){const t=drafts.get(a.id),recommendation=recommendedTarget(a);if(t?.enabled&&recommendation.model&&recommendation.expected)drafts.set(a.id,{...t,...recommendation});}
-  $("targets").replaceChildren();renderAccounts();markDirty();message("已为所选账号应用推荐设置，保存后生效");
-};
+  const astra = defaults.oauth_model;
+  let changed = 0, locked = 0;
+  for (const account of accounts) {
+    const target = drafts.get(account.id);
+    if (!target?.enabled || !account.supported) continue;
+    if (upgrade && (account.type !== "oauth" || !usesTerra(target.model, target.expected))) continue;
+    const next = upgrade ? {model: astra, expected: astra} : recommendedTarget(account);
+    if (!next.model || !next.expected || (target.model === next.model && target.expected === next.expected)) continue;
+    if (modelLocked(account.id)) {
+      locked++;
+      continue;
+    }
+    drafts.set(account.id, {...target, ...next});
+    changed++;
+  }
+  let templateChanged = false, template = "";
+  if (upgrade && groupIDs().length && usesTerra($("group_model").value.trim(), $("group_expected").value.trim())) {
+    const blocked = lastStatus?.group_sync_error || lastStatus?.targets?.some(t =>
+      !configured.has(t.account_id) && modelLocked(t.account_id));
+    if (blocked) {
+      template = "分组同步异常或成员暂停待核对，已跳过模板。";
+    } else {
+      $("group_model").value = astra;
+      $("group_expected").value = astra;
+      templateChanged = true;
+      template = "已更新分组模板。";
+    }
+  }
+  if (changed || templateChanged) {
+    $("targets").replaceChildren();
+    renderAccounts();
+    markDirty();
+  }
+  const skipped = locked ? '跳过 ' + locked + ' 个暂停或待核对账号。' : '';
+  message('已修改 ' + changed + ' 个账号。' + template + skipped + (dirty ? '保存后生效。' : ''));
+}
+$("upgradeTerra").onclick = () => updateSelectedModels(true);
+$("applyRecommended").onclick = () => updateSelectedModels(false);
 $("intervalPreset").onchange=()=>{if($("intervalPreset").value==="custom"){$("policyPanel").open=true;$("normal_seconds").focus();}else{$("normal_seconds").value=$("intervalPreset").value;markDirty();}};
 $("connectAccounts").onclick=async()=>{
   if(busy||manualBusy||batchBusy||!loaded)return;
@@ -134,7 +177,7 @@ window.addEventListener("pagehide",()=>{clearInterval(interval);resizeObserver?.
 window.addEventListener("pageshow",event=>{if(event.persisted){clearInterval(interval);interval=setInterval(pollStatus,3000);resizeObserver?.observe(document.querySelector("main"));refresh(true);}});
 document.addEventListener("keydown",()=>{document.documentElement.dataset.keyboard="true";});
 document.addEventListener("pointerdown",()=>{document.documentElement.dataset.keyboard="false";});
-for(const details of document.querySelectorAll("details"))details.addEventListener("toggle",()=>{if(details.open&&!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches&&document.documentElement.dataset.keyboard!=="true")details.querySelector(".grid")?.animate?.([{opacity:0,transform:"translateY(-4px)"},{opacity:1,transform:"translateY(0)"}],{duration:180,easing:"cubic-bezier(.23,1,.32,1)"});});
+for(const details of document.querySelectorAll("details"))details.addEventListener("toggle",()=>{if(details.isConnected&&details.open&&!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches&&document.documentElement.dataset.keyboard!=="true")details.querySelector(".grid")?.animate?.([{opacity:0,transform:"translateY(-4px)"},{opacity:1,transform:"translateY(0)"}],{duration:180,easing:"cubic-bezier(.23,1,.32,1)"});});
 let lastHeight=0;
 function contentHeight(){return Math.ceil(document.querySelector("main").getBoundingClientRect().height);}
 function resize(){const height=contentHeight();if(token&&parent!==window&&height!==lastHeight){lastHeight=height;postHost({source:"sub2api-plugin-ui",bridge_token:token,type:"ui.resize",request_id:crypto.randomUUID(),height});}}

@@ -15,6 +15,8 @@ test('default model references and aliases are part of the versioned library',as
  const defaults=JSON.parse(await readFile('internal/metadata/defaults.json','utf8'));
  const library=JSON.parse(await readFile('internal/fingerprint/data/model_metadata.json','utf8'));
  const refs=new Set(library.models.map(m=>m.id));
+ assert.equal(defaults.oauth_model, 'gpt-6.3-astra');
+ assert.equal(defaults.oauth_expected, defaults.oauth_model);
  assert(refs.has(defaults.oauth_expected));
  assert(refs.has(defaults.api_expected));
  for(const value of Object.values(defaults.model_aliases))assert(refs.has(value));
