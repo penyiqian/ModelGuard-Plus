@@ -126,38 +126,50 @@ async function saveSettings(e) {
 $("save").onclick = saveSettings;
 $("configForm").onsubmit = saveSettings;
 $("runNow").onclick=()=>runChecks();
+function membershipUnconfirmed(status) {
+  return !Array.isArray(status?.targets) || status.group_sync_error || status.accounts_error ||
+    status.accounts_updated_at?.startsWith("0001") ||
+    (status.accounts_loading && !status.accounts_updated_at);
+}
+async function confirmedMembership() {
+  const status = snapshot(await testSavedConnection());
+  if (membershipUnconfirmed(status)) throw new Error("账号同步未完成，请刷新后重试");
+  return status;
+}
 async function runChecks(ids=null){
   if(ids && dirty){message("请先保存或撤销当前修改，再单独检测",true);return;}
   if(busy||manualBusy||!runtimeReady||lastStatus?.runtime_error)return;
   if(!$("configForm").reportValidity())return;
   if(!validateGroups())return;
   const draft=readConfig(),wasOnboarding=onboarding;
-  const monitored = new Set(activeTargets().filter(currentTarget).map(t => t.account_id));
+  const added = draft.targets.filter(t => t.enabled &&
+    !configured.get(t.account_id)?.enabled && !automatic.has(t.account_id));
+  const dynamic = savedConfig.auto_join || savedConfig.auto_cleanup || savedConfig.group_ids?.length;
   const scopeChanged = dirty && !ids && (
     !settingMatches("group_ids", draft.group_ids, savedConfig.group_ids) ||
     !settingMatches("auto_join", draft.auto_join, savedConfig.auto_join) ||
     !settingMatches("excluded_ids", draft.excluded_ids, savedConfig.excluded_ids) ||
     (draft.group_ids.length && draft.group_model && !savedConfig.group_model));
-  if (dirty && !ids && !scopeChanged) {
-    const added = draft.targets.filter(t => currentTarget(t) && !monitored.has(t.account_id));
-    if (added.length) ids = added.map(t => t.account_id);
-  }
   if(!ids && !draft.targets.some(currentTarget)&&!draft.group_ids.length&&!(draft.auto_join&&automatic.size)){message("请先勾选至少一个检测账号",true);$("accountSearch").focus();return;}
   busy=true;stateEpoch++;updateControls();
   try{
-    if (scopeChanged && lastStatus?.group_sync_error) throw new Error("账号同步未完成，请刷新后重试");
-    if(dirty)await saveConfig();
+    // Compare the draft with a confirmed pre-save membership. A failed or
+    // incomplete discovery must not turn every configured account into a new one.
+    const baseline = dirty && dynamic && membershipUnconfirmed(lastStatus)
+      ? await confirmedMembership() : lastStatus;
+    const monitored = new Set(activeTargets(baseline).filter(t => t.enabled).map(t => t.account_id));
+    if (dirty && added.length && !scopeChanged) {
+      ids = added.filter(t => currentTarget(t) && !monitored.has(t.account_id)).map(t => t.account_id);
+    }
+    if (dirty) await saveConfig();
     if (scopeChanged) {
       // Resolve dynamic members from the host after it has applied the new scope.
-      const status = snapshot(await testSavedConnection());
-      if (status.group_sync_error || !Array.isArray(status.targets)) {
-        throw new Error("配置已保存，未确认新增账号范围，请刷新后重试");
-      }
+      const status = await confirmedMembership();
       ids = status.targets.filter(t => currentTarget(t) && !monitored.has(t.account_id)).map(t => t.account_id);
-      if (!ids.length) {
-        message("配置已保存，未发现需要检测的新增账号");
-        return;
-      }
+    }
+    if (ids?.length === 0) {
+      message("配置已保存，未发现需要检测的新增账号");
+      return;
     }
     // Load the committed host config; do not overwrite it with stale UI state.
     const current=await send("config.load");

@@ -182,3 +182,48 @@ test('expanding groups scopes the command to confirmed new members only',async t
   const command=calls.find(c=>c.type==='config.save'&&c.config.manual_request_id);
   assert.deepEqual(Array.from(command.config.manual_ids),[2]);
 });
+
+for (const scenario of ['failed sync', 'initial sync', 'sync still failing', 'invisible old account']) {
+  test('adding an account never widens the manual run during ' + scenario, async t => {
+    const accounts = [1,2,3].map(id => ({
+      id, name:'账号 ' + id, type:'oauth', supported:true, status:'active', schedulable:true,
+      suggested_model:'gpt-6.3-astra', suggested_expected:'gpt-6.3-astra'
+    }));
+    const targets = [1,2].map(account_id => ({
+      account_id, enabled:true, model:'gpt-6.3-astra', expected:'gpt-6.3-astra'
+    }));
+    const initial = scenario === 'initial sync';
+    const invisible = scenario === 'invisible old account';
+    if (invisible) accounts.splice(1,1);
+    const managed = invisible ? targets.slice(0,1) : targets;
+    const {dom,w,calls} = await setup({
+      config:{auto_cleanup:true,targets},
+      state:{accounts,configured_targets:targets,targets:initial ? [] : managed,
+        accounts_loading:initial,group_sync_error:initial || invisible ? '' : 'HTTP 503',
+        accounts_updated_at:initial ? '0001-01-01T00:00:00Z' : '2026-12-31T10:00:00Z'},
+      respond({m,state,config,response}) {
+        if (m.type !== 'config.test' || config.manual_request_id) return;
+        if (scenario === 'sync still failing') {
+          response.result = {success:false,message:'HTTP 503'};
+          return;
+        }
+        Object.assign(state,{targets,accounts_loading:false,group_sync_error:'',accounts_updated_at:'2026-12-31T10:01:00Z'});
+        response.result.status_json = JSON.stringify({...state,diagnostic:{kind:'connection'}});
+      }
+    });
+    t.after(() => dom.window.close());
+    const d = w.document;
+    d.querySelector('#targets tr[data-account-id="3"] input').click();
+    d.getElementById('runNow').click();
+    await tick();
+    const commands = calls.filter(c => c.type === 'config.save' && c.config.manual_request_id);
+    if (scenario === 'sync still failing') {
+      assert.equal(commands.length,0);
+      assert.equal(d.getElementById('save').disabled,false);
+      assert.match(d.getElementById('message').textContent,/503/);
+      return;
+    }
+    assert.equal(commands.length,1);
+    assert.deepEqual(Array.from(commands[0].config.manual_ids),[3]);
+  });
+}
