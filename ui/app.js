@@ -8,13 +8,13 @@ function markDirty(){
   }
   filterAccounts();updateControls();if(lastStatus)renderRecords(lastStatus);
 }
-$("configForm").addEventListener("input",e=>{if(!["accountSearch","accountFilter"].includes(e.target.id))markDirty();});
-$("configForm").addEventListener("change",e=>{if(!["accountSearch","accountFilter"].includes(e.target.id))markDirty();});
+$("configForm").addEventListener("input",e=>{if(!["accountSearch","accountFilter","targetsSize"].includes(e.target.id))markDirty();});
+$("configForm").addEventListener("change",e=>{if(!["accountSearch","accountFilter","targetsSize"].includes(e.target.id))markDirty();});
 $("group_ids").addEventListener("invalid", () => {
   message("分组 ID 只能填写正整数，请用逗号或空格分隔", true);
 });
 $("accountSearch").oninput=filterAccounts;$("accountFilter").onchange=filterAccounts;
-$("selectVisible").onclick=()=>{for(const row of $("targets").querySelectorAll("tr[data-account-id]")){const box=row.querySelector('[data-field="enabled"]');if(!row.hidden&&!box.disabled)box.checked=true;}markDirty();};
+$("selectVisible").onclick=()=>{for(const row of $("targets").querySelectorAll("tr[data-account-id]")){const box=row.querySelector('[data-field="enabled"]');if(row.dataset.matched==="true"&&!box.disabled)box.checked=true;}markDirty();};
 $("clearSelection").onclick=()=>{for(const box of $("targets").querySelectorAll('[data-field="enabled"]'))if(!box.disabled)box.checked=false;markDirty();};
 $("toggleKey").onclick=()=>{const visible=$("admin_key").type==="password";$("admin_key").type=visible?"text":"password";$("toggleKey").textContent=visible?"隐藏":"显示";$("toggleKey").setAttribute("aria-label",visible?"隐藏管理员访问密钥":"显示管理员访问密钥");$("toggleKey").setAttribute("aria-pressed",String(visible));};
 $("manageAccounts").onclick=()=>{
@@ -38,7 +38,7 @@ $("stopNow").onclick=async()=>{
   try{
     // Stop is an explicit command; preserve both committed settings and UI drafts.
     const current=await send("config.load");
-    const config={...current.config,manual_request_id:"",stop_request_id:crypto.randomUUID()};
+    const config={...current.config,manual_request_id:"",manual_ids:null,stop_request_id:crypto.randomUUID()};
     await send("config.save",{config});
     savedConfig.manual_request_id="";
     savedConfig.stop_request_id=config.stop_request_id;
@@ -53,6 +53,22 @@ $("stopNow").onclick=async()=>{
   }catch(error){message(error.message,true);}
   finally{busy=false;updateControls();}
 };
+function settingMatches(key, left, right) {
+  if (key === "targets") return sameSelections(left || [], right || []);
+  if (key === "policy") {
+    return Object.entries(policyDefaults).every(([field, initial]) =>
+      (left?.[field] ?? initial) === (right?.[field] ?? initial));
+  }
+  if (key === "providers") return JSON.stringify(left || {}) === JSON.stringify(right || {});
+  if (key === "group_ids" || key === "excluded_ids") {
+    const ordered = ids => [...(ids || [])].sort((a,b) => a-b);
+    return JSON.stringify(ordered(left)) === JSON.stringify(ordered(right));
+  }
+  if (key === "admin_url") return left?.replace(/\/+$/, "") === right?.replace(/\/+$/, "");
+  if (bools.includes(key)) return !!left === !!right;
+  if (strings.includes(key)) return (left || "") === (right || "");
+  return left === right;
+}
 async function saveConfig(){
   if(!validateGroups())throw new Error("请修正分组或新成员模板配置");
   if ($("auto_join").checked && !savedConfig.auto_join && !groupIDs().length &&
@@ -61,12 +77,14 @@ async function saveConfig(){
     throw new Error("请先保存连接并成功加载账号，再开启自动加入");
   }
   const draft=readConfig(),current=await send("config.load"),config={...(current.config||{})};
-  for(const key of [...bools,...strings,...nums,"targets","group_ids","excluded_ids"])if(JSON.stringify(draft[key])!==JSON.stringify(savedConfig[key]))config[key]=draft[key];
+  const fields = [...bools,...strings,...nums,"targets","group_ids","excluded_ids","policy","providers"];
+  const changed = fields.filter(key => !settingMatches(key, draft[key], savedConfig[key]));
+  for (const key of changed) config[key] = draft[key];
   const changedTargets = !sameSelections(config.targets || [], current.config?.targets || []);
   await send("config.save", {config});
   const saved = (await send("config.load")).config;
-  if (!saved || (changedTargets && !sameSelections(saved.targets || [], config.targets || []))) {
-    throw new Error("宿主未确认账号设置，草稿已保留，请重试");
+  if (!saved || changed.some(key => !settingMatches(key, saved[key], draft[key]))) {
+    throw new Error("宿主未确认配置，草稿已保留，请重试");
   }
   if (changedTargets) staleTargets = savedConfig.targets || [];
   fill(saved);
@@ -107,19 +125,49 @@ async function saveSettings(e) {
 }
 $("save").onclick = saveSettings;
 $("configForm").onsubmit = saveSettings;
-$("runNow").onclick=async()=>{
+$("runNow").onclick=()=>runChecks();
+async function runChecks(ids=null){
+  if(ids && dirty){message("请先保存或撤销当前修改，再单独检测",true);return;}
   if(busy||manualBusy||!runtimeReady||lastStatus?.runtime_error)return;
   if(!$("configForm").reportValidity())return;
   if(!validateGroups())return;
   const draft=readConfig(),wasOnboarding=onboarding;
-  if(!draft.targets.some(currentTarget)&&!draft.group_ids.length&&!(draft.auto_join&&automatic.size)){message("请先勾选至少一个检测账号",true);$("accountSearch").focus();return;}
+  const monitored = new Set(activeTargets().filter(currentTarget).map(t => t.account_id));
+  const scopeChanged = dirty && !ids && (
+    !settingMatches("group_ids", draft.group_ids, savedConfig.group_ids) ||
+    !settingMatches("auto_join", draft.auto_join, savedConfig.auto_join) ||
+    !settingMatches("excluded_ids", draft.excluded_ids, savedConfig.excluded_ids) ||
+    (draft.group_ids.length && draft.group_model && !savedConfig.group_model));
+  if (dirty && !ids && !scopeChanged) {
+    const added = draft.targets.filter(t => currentTarget(t) && !monitored.has(t.account_id));
+    if (added.length) ids = added.map(t => t.account_id);
+  }
+  if(!ids && !draft.targets.some(currentTarget)&&!draft.group_ids.length&&!(draft.auto_join&&automatic.size)){message("请先勾选至少一个检测账号",true);$("accountSearch").focus();return;}
   busy=true;stateEpoch++;updateControls();
   try{
+    if (scopeChanged && lastStatus?.group_sync_error) throw new Error("账号同步未完成，请刷新后重试");
     if(dirty)await saveConfig();
+    if (scopeChanged) {
+      // Resolve dynamic members from the host after it has applied the new scope.
+      const status = snapshot(await testSavedConnection());
+      if (status.group_sync_error || !Array.isArray(status.targets)) {
+        throw new Error("配置已保存，未确认新增账号范围，请刷新后重试");
+      }
+      ids = status.targets.filter(t => currentTarget(t) && !monitored.has(t.account_id)).map(t => t.account_id);
+      if (!ids.length) {
+        message("配置已保存，未发现需要检测的新增账号");
+        return;
+      }
+    }
     // Load the committed host config; do not overwrite it with stale UI state.
     const current=await send("config.load");
-    const config={...current.config,manual_request_id:crypto.randomUUID(),stop_request_id:""};
-    const saved=await send("config.save",{config});fill(saved.config||config);
+    const config={...current.config,manual_request_id:crypto.randomUUID(),manual_ids:ids,stop_request_id:""};
+    const saved=await send("config.save",{config});
+    const committed=saved.config||(await send("config.load")).config;
+    if(committed.manual_request_id!==config.manual_request_id||JSON.stringify(committed.manual_ids??null)!==JSON.stringify(ids)){
+      throw new Error("宿主未确认本次检测范围，请刷新后重试");
+    }
+    fill(committed);
     const started=await send("config.test");
     if(!started.result.success)throw new Error(started.result.message||"无法开始检测");
     const status=snapshot(started.result);

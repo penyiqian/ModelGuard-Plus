@@ -23,7 +23,8 @@ func (e *Engine) Snapshot() string {
 	e.snapshotMu.Lock()
 	defer e.snapshotMu.Unlock()
 	e.stateMu.Lock()
-	day := time.Now().UTC().Format("2006-01-02")
+	now := time.Now().UTC()
+	day := now.Format("2006-01-02T15")
 	if e.snapshot != "" && e.snapshotRevision == e.revision && e.snapshotDay == day {
 		e.stateMu.Unlock()
 		return e.snapshot
@@ -69,6 +70,7 @@ func (e *Engine) Snapshot() string {
 		"detector_version": version, "models": json.RawMessage(e.modelsJSON),
 		"status_catalog": StatusCatalog(), "revision": revision, "state_revision": stateRevision,
 		"storage_metrics": e.Store.metrics,
+		"analytics":       e.Store.analytics(now),
 	}
 	e.stateMu.Unlock()
 	if coldChanged {

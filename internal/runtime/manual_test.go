@@ -7,10 +7,87 @@ import (
 	v1 "github.com/cyeinfpro/ModelGuard/internal/pluginv1"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+type scopedProbe struct {
+	samples      atomic.Int32
+	wrongAccount atomic.Bool
+}
+
+func (p *scopedProbe) Sample(_ context.Context, a guard.Account, target guard.Target, _ string) (string, error) {
+	if a.ID != 2 || target.AccountID != 2 {
+		p.wrongAccount.Store(true)
+	}
+	p.samples.Add(1)
+	return strings.Repeat("71 222 105 321 ", 80), nil
+}
+
+func TestSingleAccountManualCommandUsesOnlyCommittedScope(t *testing.T) {
+	var reads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/admin/accounts":
+			w.Write([]byte(`{"code":0,"data":{"items":[],"total":0,"page":1}}`))
+		case "/api/v1/admin/accounts/2":
+			reads.Add(1)
+			w.Write([]byte(`{"code":0,"data":{"id":2,"platform":"openai","type":"oauth","status":"active","schedulable":true,"updated_at":"original"}}`))
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	_, p := grpcFixture(t)
+	defer p.Close()
+	c := guard.DefaultConfig()
+	c.AdminURL, c.AdminKey, c.DataDir = server.URL, "test", t.TempDir()
+	for id := int64(1); id <= 3; id++ {
+		c.Targets = append(c.Targets, guard.Target{AccountID: id, Model: "gpt-6.3-astra", Expected: "gpt-6.3-astra", Enabled: true})
+	}
+	apply := func(config guard.Config, want bool) {
+		t.Helper()
+		raw, err := json.Marshal(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := p.ApplyConfig(t.Context(), &v1.ApplyConfigRequest{ConfigJson: raw})
+		if err != nil || result.Applied != want {
+			t.Fatalf("apply: %v %v", result, err)
+		}
+	}
+	apply(c, true)
+	probe := &scopedProbe{}
+	p.engine.Probe = probe
+	c.ManualRequestID = "single"
+	c.ManualIDs = []int64{2}
+	apply(c, true)
+	widened := c
+	widened.ManualIDs = nil
+	apply(widened, false)
+	raw, _ := json.Marshal(c)
+	result, err := p.TestConfig(t.Context(), &v1.TestConfigRequest{ConfigJson: raw})
+	if err != nil || !result.Success {
+		t.Fatalf("manual command: %v %v", result, err)
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for p.engine.ManualBusy.Load() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	var snapshot struct {
+		State guard.State `json:"state"`
+	}
+	if err := json.Unmarshal([]byte(p.engine.Snapshot()), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	run := snapshot.State.Manual
+	if run == nil || run.Total != 1 || run.Completed != 1 || len(snapshot.State.Records) != 1 || snapshot.State.Records[2] == nil || reads.Load() != 1 || probe.samples.Load() != 3 || probe.wrongAccount.Load() {
+		t.Fatalf("run=%+v reads=%d samples=%d records=%v", run, reads.Load(), probe.samples.Load(), snapshot.State.Records)
+	}
+}
 
 func TestManualCommandNeedsLiveSaveThenCommittedDiagnostic(t *testing.T) {
 	var reads atomic.Int32

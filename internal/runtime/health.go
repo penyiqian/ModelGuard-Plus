@@ -17,9 +17,10 @@ import (
 // its snapshot cache; discovery owns the account list cache. No float64 maps
 // are created from either JSON document just to add runtime status fields.
 type healthStatus struct {
-	AutoJoin    bool    `json:"auto_join"`
-	AutoCleanup bool    `json:"auto_cleanup"`
-	ExcludedIDs []int64 `json:"excluded_ids"`
+	Updates     updateStatus `json:"updates"`
+	AutoJoin    bool         `json:"auto_join"`
+	AutoCleanup bool         `json:"auto_cleanup"`
+	ExcludedIDs []int64      `json:"excluded_ids"`
 
 	CleanedIDs               []int64                           `json:"cleaned_ids,omitempty"`
 	StatusVersion            int                               `json:"status_version"`
@@ -85,6 +86,7 @@ func (p *Plugin) cacheAccountsLocked(accounts []guard.AccountOption) {
 
 func (p *Plugin) Health(ctx context.Context, _ *v1.HealthRequest) (*v1.HealthResponse, error) {
 	p.mu.RLock()
+	updates := p.updates
 	e, cfg, host := p.engine, p.config, p.host != nil
 	accounts, accountsRaw, revision, index := p.accounts, p.accountsEncoded, p.accountsRevision, p.accountsIndex
 	encodedCount, modelsRaw := p.accountsEncodedCount, p.modelsEncoded
@@ -136,6 +138,7 @@ func (p *Plugin) Health(ctx context.Context, _ *v1.HealthRequest) (*v1.HealthRes
 		}
 	}
 	status := healthStatus{
+		Updates:  updates,
 		AutoJoin: cfg.AutoJoin, AutoCleanup: cfg.AutoCleanup, ExcludedIDs: cfg.ExcludedIDs,
 		CleanedIDs: cleaned, StatusVersion: 3, ObservedAt: now, Connection: connection,
 		Readiness:    readinessStatusWithIndex(cfg, index, connection, host, bridge, runtimeError),

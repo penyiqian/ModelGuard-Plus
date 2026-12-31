@@ -227,6 +227,7 @@ func (e *Engine) tickTargets(ctx context.Context, now time.Time, selected []Targ
 		}()
 		// Persist retry backoff even for control-plane failures; one broken account
 		// must not starve the rest of the allowlist.
+		started := time.Now()
 		r.NextAt = now.Add(time.Duration(c.RetrySeconds) * time.Second)
 		if err := e.save(); err != nil {
 			return err
@@ -243,7 +244,11 @@ func (e *Engine) tickTargets(ctx context.Context, now time.Time, selected []Targ
 				r.RecoveryAt = time.Time{}
 			}
 			r.Status = "blocked"
+			r.CheckedAt = time.Now().UTC()
 			r.Reason = err.Error()
+			r.Streak, r.Analysis = 0, nil
+			r.Category = failureCategory("blocked", r.Reason)
+			e.Store.logRound(r, started)
 			if saved := e.save(); saved != nil {
 				return saved
 			}
@@ -253,6 +258,8 @@ func (e *Engine) tickTargets(ctx context.Context, now time.Time, selected []Targ
 			r.Status = "unsupported"
 			r.RecoveryPasses = 0
 			r.Reason = "仅支持独立 OpenAI OAuth 或 API Key 账号"
+			r.Analysis, r.Streak = nil, 0
+			r.Category = failureCategory("", r.Reason)
 			return e.save()
 		}
 		if r.Pending {
@@ -273,6 +280,8 @@ func (e *Engine) tickTargets(ctx context.Context, now time.Time, selected []Targ
 			r.Status = "skipped"
 			r.RecoveryPasses = 0
 			r.Reason = "账号非 active 或已过期"
+			r.Analysis, r.Streak = nil, 0
+			r.Category = failureCategory("", r.Reason)
 			return e.save()
 		}
 		// Enabled targets are explicitly managed by the plugin. General account
@@ -293,11 +302,19 @@ func (e *Engine) tickTargets(ctx context.Context, now time.Time, selected []Targ
 		if e.Store.State.Day == time.Now().UTC().Format("2006-01-02") {
 			used = e.Store.State.Requests
 		}
-		if c.DailyRequests-used-e.reservedRequests < 3 {
+		spend := &e.Store.State.Spending
+		block, reset := spend.check(e.Config.Policy, a.ID, 3, e.reservedRequests, time.Now())
+		if e.Config.DailyRequests-used-e.reservedRequests < 3 {
+			block = "今日剩余请求预算不足一轮（需要 3 次），等待次日或调整预算"
+			reset = nextBudgetReset(time.Now())
+		}
+		if block != "" {
 			r.RecoveryPasses = 0
-			r.Status = "blocked"
-			r.Reason = "今日剩余请求预算不足一轮（需要 3 次），等待次日或调整预算"
-			r.NextAt = nextBudgetReset(time.Now())
+			r.Status = StatusBlocked
+			r.Analysis = nil
+			r.Reason = block
+			r.Category = "预算不足"
+			r.NextAt = reset
 			if err := e.save(); err != nil {
 				return err
 			}
@@ -326,10 +343,31 @@ func (e *Engine) tickTargets(ctx context.Context, now time.Time, selected []Targ
 					return errors.New("重试预算不足，保留其他账号完整采样预算")
 				}
 			}
-			if err := e.Store.ReserveRequest(time.Now(), budgetLimit); err != nil {
+			now := time.Now()
+			policy := e.Config.Policy
+			needed := remaining
+			if retry {
+				needed++
+			}
+			if message, until := spend.check(policy, a.ID, needed, e.reservedRequests-remaining, now); message != "" {
+				reset = until
+				return errors.New(message)
+			}
+			if err := e.Store.ReserveRequest(now, budgetLimit); err != nil {
 				return err
 			}
-			e.markStateDirtyLocked()
+			spend.Accounts[a.ID]++
+			spend.Unknown++
+			spend.MonthCost += policy.RequestPrice
+			spend.DayCost += policy.RequestPrice
+			if policy.AccountRequests > 0 || policy.MonthlyLimit > 0 {
+				// Persist per-account and monthly limits before a request can leave the process.
+				if err := e.save(); err != nil {
+					return err
+				}
+			} else {
+				e.markStateDirtyLocked()
+			}
 			if !retry {
 				remaining--
 				e.reservedRequests--
@@ -337,10 +375,11 @@ func (e *Engine) tickTargets(ctx context.Context, now time.Time, selected []Targ
 			return nil
 		}
 		e.stateMu.Unlock()
+		recorder := &sampleRecorder{engine: e, probe: e.Probe}
 		if e.Evaluate != nil {
 			analysis, reason, err = e.Evaluate(ctx, a, t)
 		} else {
-			analysis, reason, err = Evaluate(ctx, a, t, c, &sampleRecorder{engine: e, probe: e.Probe}, e.Detector, reserve)
+			analysis, reason, err = Evaluate(ctx, a, t, c, recorder, e.Detector, reserve)
 		}
 		e.stateMu.Lock()
 		e.reservedRequests -= remaining
@@ -352,11 +391,16 @@ func (e *Engine) tickTargets(ctx context.Context, now time.Time, selected []Targ
 		}
 		if err != nil {
 			r.RecoveryPasses = 0
-			r.Analysis = nil
 			r.CheckedAt = time.Now().UTC()
-			r.NextAt = r.CheckedAt.Add(time.Duration(c.RetrySeconds) * time.Second)
+			r.NextAt = r.CheckedAt.Add(time.Duration(e.Config.RetrySeconds) * time.Second)
+			if !reset.IsZero() {
+				r.NextAt = reset
+			}
 			r.Status = "blocked"
 			r.Reason = err.Error()
+			r.Streak, r.Analysis = 0, nil
+			r.Category = failureCategory("blocked", r.Reason)
+			e.Store.logRound(r, started)
 			if saved := e.save(); saved != nil {
 				return saved
 			}
@@ -385,6 +429,10 @@ func (e *Engine) tickTargets(ctx context.Context, now time.Time, selected []Targ
 		r.Analysis = analysis
 		done := time.Now().UTC()
 		pause := Transition(r, verdict, reason, done, c)
+		if verdict == "unavailable" && recorder.cooldown.After(r.NextAt) {
+			r.NextAt = recorder.cooldown
+		}
+		e.Store.logRound(r, started)
 		e.Store.Event(a.ID, "check", fmt.Sprintf("%s: %s", verdict, reason), done)
 		if err = e.save(); err != nil {
 			return err
@@ -555,7 +603,7 @@ func (e *Engine) recover(ctx context.Context, r *Record, now time.Time, generati
 	r.PauseUpdatedAt = ""
 	r.Failures = 0
 	r.Unavailable = 0
-	r.NextAt = now.Add(time.Duration(e.Config.NormalSeconds) * time.Second)
+	r.NextAt = now.Add(time.Duration(normalInterval(e.Config, r.Streak)) * time.Second)
 	r.Reason = "连续两轮复测通过，已自动恢复调度"
 	e.Store.Event(r.AccountID, "recovered", r.Reason, now)
 	if !e.targetEnabledLocked(r.AccountID) {

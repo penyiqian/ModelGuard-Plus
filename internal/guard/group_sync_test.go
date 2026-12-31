@@ -173,6 +173,9 @@ func TestGroupSyncFailureFreezesWithoutRemovingAndInvalidatesRound(t *testing.T)
 	if len(e.ManagedTargets()) != 1 || !r.Hold || r.RecoveryPasses != 0 || e.targetEnabledLocked(1) {
 		t.Fatal("failure removed history or left control open")
 	}
+	if err := e.RequestAccounts("blocked", []int64{1}); err == nil || e.ManualBusy.Load() {
+		t.Fatal("blocked group accepted a manual command against stale membership")
+	}
 	if err := e.Tick(context.Background(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -210,14 +213,14 @@ func TestAutomaticMembershipRetainsPausedAndRespectsLimit(t *testing.T) {
 	c := e.Config
 	c.AutoJoin = true
 	c.AutoCleanup = true
-	c.Targets = []Target{{AccountID: 150, Model: "custom", Expected: "gpt-6.1-terra", Enabled: true}}
+	c.Targets = []Target{{AccountID: 650, Model: "custom", Expected: "gpt-6.1-terra", Enabled: true}}
 	accounts := []AccountOption{{ID: 1, Supported: true, Status: "active", Schedulable: false}}
-	for id := int64(2); id <= 101; id++ {
+	for id := int64(2); id <= 501; id++ {
 		accounts = append(accounts, AccountOption{ID: id, Supported: true, Status: "active", Schedulable: true, SuggestedModel: "gpt-6.3-astra", SuggestedExpected: "gpt-6.3-astra"})
 	}
-	accounts = append(accounts, AccountOption{ID: 150, Supported: true})
+	accounts = append(accounts, AccountOption{ID: 650, Supported: true})
 	got, pending, err := e.DiscoverTargets(c, accounts)
-	if err != nil || len(got) != 100 || len(pending) != 2 || got[0].AccountID != 1 || got[99].Model != "custom" {
+	if err != nil || len(got) != 500 || len(pending) != 2 || got[0].AccountID != 1 || got[499].Model != "custom" {
 		t.Fatal(err, len(got), pending)
 	}
 }

@@ -127,3 +127,58 @@ test('automatic cleanup prunes only confirmed IDs and preserves history',async()
     assert.equal(state.state.records[1].hold,true);
   } finally {dom.window.close();}
 });
+
+test('save and check sends only newly selected IDs, single check works across pages',async t=>{
+  const accounts=Array.from({length:23},(_,i)=>({id:i+1,name:'账号 '+(i+1),type:'oauth',supported:true,schedulable:true,status:'active',suggested_model:'gpt-6.3-astra',suggested_expected:'gpt-6.3-astra'}));
+  const targets=accounts.slice(0,21).map(({id})=>({account_id:id,model:'gpt-6.3-astra',expected:'gpt-6.3-astra',enabled:true}));
+  const {dom,w,calls,state}=await setup({config:{targets},state:{accounts}});
+  t.after(()=>dom.window.close());
+  const d=w.document;
+  d.querySelector('#recordsPager button:last-child').click();
+  const single=d.querySelector('#records tr:not([hidden]) .single-check');
+  assert.equal(single.closest('tr').dataset.accountId,'21');
+  single.click();
+  await tick();
+  const command=()=>calls.filter(c=>c.type==='config.save'&&c.config.manual_request_id).at(-1).config;
+  assert.deepEqual(Array.from(command().manual_ids),[21]);
+  assert.equal(command().targets.length,21);
+  state.manual_busy=false;
+  d.getElementById('refresh').click();
+  await tick();
+  d.querySelector('#targetsPager button:last-child').click();
+  for(const id of [22,23])d.querySelector('#targets tr[data-account-id="'+id+'"] input').click();
+  d.getElementById('runNow').click();
+  await tick();
+  assert.deepEqual(Array.from(command().manual_ids),[22,23]);
+  assert.equal(command().targets.length,23);
+  state.manual_busy=false;
+  d.getElementById('refresh').click();
+  await tick();
+  d.getElementById('runNow').click();
+  await tick();
+  assert.equal(command().manual_ids,null);
+});
+
+test('expanding groups scopes the command to confirmed new members only',async t=>{
+  const template={model:'gpt-6.3-astra',expected:'gpt-6.3-astra',enabled:true};
+  const accounts=[1,2,3].map(id=>({id,name:'组员 '+id,type:'oauth',supported:true,schedulable:true,status:'active',group_ids:[id]}));
+  const targets=[{...template,account_id:3}];
+  const {dom,w,calls}=await setup({
+    config:{targets,group_ids:[1],group_model:template.model,group_expected:template.expected},
+    state:{accounts,targets:[{...template,account_id:1}],configured_targets:targets,group_ids:[1]},
+    respond({m,state,config}){
+      if(m.type==='config.save'&&config.group_ids.length===2){
+        state.group_ids=config.group_ids;
+        state.targets=config.group_ids.map(id=>({...template,account_id:id}));
+      }
+    }
+  });
+  t.after(()=>dom.window.close());
+  const groups=w.document.getElementById('group_ids');
+  groups.value='1, 2';
+  groups.dispatchEvent(new w.Event('input',{bubbles:true}));
+  w.document.getElementById('runNow').click();
+  await tick();
+  const command=calls.find(c=>c.type==='config.save'&&c.config.manual_request_id);
+  assert.deepEqual(Array.from(command.config.manual_ids),[2]);
+});

@@ -184,7 +184,7 @@ test('optional family matching and recovery spacing stay explicit and default of
   assert.equal(saved.family_match, true);
   assert.equal(saved.recovery_spacing_seconds, 1800);
   assert.equal(saved.auto_recover, true);
-  assert.deepEqual(scriptNames, ['state.js', 'bridge.js', 'accounts.js', 'monitor.js', 'flow.js', 'app.js']);
+  assert.deepEqual(scriptNames, ['state.js', 'bridge.js', 'accounts.js', 'monitor.js', 'flow.js', 'dashboard.js', 'app.js']);
   assert(js.includes('"pagehide"'));
   assert(!js.includes('"unload"'));
   dom.window.close();

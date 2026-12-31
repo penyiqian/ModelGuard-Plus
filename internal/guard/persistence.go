@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -27,6 +28,7 @@ type StoreMetrics struct {
 	BudgetWrites uint64 `json:"budget_writes"`
 }
 type Store struct {
+	history        history
 	dir            string
 	lock           *os.File
 	State          State
@@ -134,6 +136,10 @@ func (s *Store) unlock() {
 }
 
 func (s *Store) Close() {
+	if s.history.db != nil {
+		s.history.db.Close()
+		s.history.db = nil
+	}
 	if s.lock == nil {
 		return
 	}
@@ -375,6 +381,7 @@ func (s *Store) writeBudget(day string, through int) error {
 // publication; records, slices and manual progress must be copied.
 func (s *Store) snapshotState() State {
 	state := s.State
+	state.Spending.Accounts = maps.Clone(state.Spending.Accounts)
 	state.Records = make(map[int64]*Record, len(s.State.Records))
 	for id, record := range s.State.Records {
 		r := *record

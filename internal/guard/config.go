@@ -19,10 +19,16 @@ type Target struct {
 	Expected  string `json:"expected"`
 	Enabled   bool   `json:"enabled"`
 }
+
+const MaxTargets = 500
+
 type Config struct {
-	AutoJoin    bool    `json:"auto_join,omitempty"`
-	AutoCleanup bool    `json:"auto_cleanup,omitempty"`
-	ExcludedIDs []int64 `json:"excluded_ids,omitempty"`
+	Providers   map[int64]string `json:"providers,omitempty"`
+	ManualIDs   []int64          `json:"manual_ids,omitempty"`
+	Policy      Policy           `json:"policy,omitzero"`
+	AutoJoin    bool             `json:"auto_join,omitempty"`
+	AutoCleanup bool             `json:"auto_cleanup,omitempty"`
+	ExcludedIDs []int64          `json:"excluded_ids,omitempty"`
 
 	GroupIDs               []int64  `json:"group_ids,omitempty"`
 	GroupModel             string   `json:"group_model,omitempty"`
@@ -103,8 +109,27 @@ func ParseConfig(raw []byte, detector *fingerprint.Detector) (Config, error) {
 			return c, errors.New("排除账号 ID 必须为正整数")
 		}
 	}
-	if len(c.Targets) > 100 {
-		return c, errors.New("最多配置 100 个账号")
+	if len(c.Providers) > 10000 {
+		return c, errors.New("供应商标注数量超限")
+	}
+	for id, name := range c.Providers {
+		if id <= 0 || strings.TrimSpace(name) == "" || len([]rune(name)) > 64 {
+			return c, errors.New("供应商标注需要有效的账号 ID 和最多 64 个字符的名称")
+		}
+	}
+	if err := c.Policy.validate(); err != nil {
+		return c, err
+	}
+	if c.ManualIDs != nil && (len(c.ManualIDs) == 0 || len(c.ManualIDs) > MaxTargets) {
+		return c, errors.New("指定检测账号数量无效")
+	}
+	for _, id := range c.ManualIDs {
+		if id <= 0 {
+			return c, errors.New("单次检测账号必须是正整数")
+		}
+	}
+	if len(c.Targets) > MaxTargets {
+		return c, errors.New("最多配置 500 个账号")
 	}
 	if len(c.GroupIDs) > 100 {
 		return c, errors.New("最多配置 100 个分组")

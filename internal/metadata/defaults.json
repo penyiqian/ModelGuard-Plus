@@ -2,8 +2,8 @@
   "previous_oauth_model": "gpt-6.1-terra",
   "oauth_model": "gpt-6.3-astra",
   "oauth_expected": "gpt-6.3-astra",
-  "api_model": "gpt-6.1-sol",
-  "api_expected": "gpt-6-astra",
+  "api_model": "gpt-6.3-astra",
+  "api_expected": "gpt-6.3-astra",
   "model_aliases": {
     "gpt-6.1-sol": "gpt-6-astra",
     "gpt-6.1": "gpt-6-astra",

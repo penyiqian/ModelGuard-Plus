@@ -18,6 +18,8 @@ test('default model references and aliases are part of the versioned library',as
  assert.equal(defaults.oauth_model, 'gpt-6.3-astra');
  assert.equal(defaults.oauth_expected, defaults.oauth_model);
  assert(refs.has(defaults.oauth_expected));
+ assert.equal(defaults.api_model, defaults.oauth_model);
+ assert.equal(defaults.api_expected, defaults.oauth_expected);
  assert(refs.has(defaults.api_expected));
  for(const value of Object.values(defaults.model_aliases))assert(refs.has(value));
 });

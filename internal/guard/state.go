@@ -7,6 +7,9 @@ import (
 )
 
 type Record struct {
+	Streak         int                   `json:"streak,omitempty"`
+	Category       string                `json:"category,omitempty"`
+	Latency        int64                 `json:"latency_ms,omitempty"`
 	AccountID      int64                 `json:"account_id"`
 	Model          string                `json:"model"`
 	Expected       string                `json:"expected"`
@@ -50,6 +53,7 @@ type ManualRun struct {
 	Message      string    `json:"message"`
 }
 type State struct {
+	Spending Spending          `json:"spending,omitzero"`
 	Manual   *ManualRun        `json:"manual,omitempty"`
 	Version  int               `json:"version"`
 	AdminURL string            `json:"admin_url"`
@@ -68,8 +72,10 @@ type State struct {
 func Transition(r *Record, verdict, reason string, now time.Time, c Config) bool {
 	r.CheckedAt = now
 	r.Reason = reason
-	r.NextAt = now.Add(time.Duration(c.NormalSeconds) * time.Second)
+	r.Category = failureCategory(verdict, reason)
 	if verdict == "match" || verdict == "family_match" {
+		r.Streak++
+		r.NextAt = now.Add(time.Duration(normalInterval(c, r.Streak)) * time.Second)
 		r.Failures = 0
 		r.Unavailable = 0
 		r.Inconclusive = 0
@@ -98,6 +104,7 @@ func Transition(r *Record, verdict, reason string, now time.Time, c Config) bool
 	r.RecoveryPasses = 0
 	r.RecoveryAt = time.Time{}
 	r.NextAt = now.Add(time.Duration(c.RetrySeconds) * time.Second)
+	r.Streak = 0
 	switch verdict {
 	case "mismatch":
 		r.Failures++

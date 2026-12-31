@@ -28,6 +28,7 @@ type Probe interface {
 	Sample(context.Context, Account, Target, string) (string, error)
 }
 type SampleProgress struct {
+	Tokens      int64  `json:"tokens,omitempty"`
 	Phase       string `json:"phase"`
 	Events      int    `json:"events"`
 	OutputBytes int    `json:"output_bytes"`
@@ -200,6 +201,9 @@ func readResponsesProgress(body io.Reader, progress func(SampleProgress)) (strin
 			Type     string `json:"type"`
 			Delta    string `json:"delta"`
 			Response struct {
+				Usage struct {
+					Total int64 `json:"total_tokens"`
+				} `json:"usage"`
 				Status string `json:"status"`
 				Output []struct {
 					Content []struct {
@@ -233,6 +237,9 @@ func readResponsesProgress(body io.Reader, progress func(SampleProgress)) (strin
 				return false, errors.New("探测输出超出限制")
 			}
 		case "response.completed":
+			if progress != nil && e.Response.Usage.Total > 0 && e.Response.Usage.Total < 1e10 {
+				progress(SampleProgress{Phase: "output", Events: events, OutputBytes: result.Len(), Tokens: e.Response.Usage.Total})
+			}
 			if e.Response.Status != "completed" {
 				return false, errors.New("上游缺少完成状态")
 			}

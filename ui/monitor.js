@@ -54,7 +54,7 @@ function render(s,syncTargets=false){
   if(signature!==accountSignature){accounts=source;accountsByID=new Map(accounts.map(a=>[a.id,a]));accountSignature=signature;renderAccounts();}
   manualBusy=!!s.manual_busy;batchBusy=!!s.batch_busy||!!s.active_samples?.length||!!s.active_sample;renderRun(s);
   updateControls();
-  renderRecords(s);updateFlow();
+  renderRecords(s);updateFlow();renderDashboard(s);
   const state=s.state||{};
   renderEvents(state);
   $("windowStats").hidden=!s.batch?.window_seconds;
@@ -152,8 +152,18 @@ function renderRecords(s) {
       summary.textContent = "详情";
       details.append(summary, text);
       result.append(tag, model, candidates, details);
-      const next = cell(row, "");
-      row._parts = {title, accountID, scheduling, tag, model, candidates, details, text, next};
+      const action = cell(row, ""), next = document.createElement("div");
+      const check = document.createElement("button");
+      check.type="button";
+      check.className="text-button single-check";
+      check.textContent="单独检测";
+      check.setAttribute("aria-label","单独检测账号 #"+id);
+      check.onclick=()=>runChecks([id]);
+      const progress=document.createElement("progress");
+      progress.max=3;
+      progress.setAttribute("aria-label","采样进度");
+      action.append(next,progress,check);
+      row._parts = {title, accountID, scheduling, tag, model, candidates, details, text, next,check,progress};
       monitorRows.set(id, row);
     }
     const p = row._parts, category = statusCatalog[record.status]?.category;
@@ -192,7 +202,12 @@ function renderRecords(s) {
       next = "正在检测";
     }
     p.tag.className = "tag " + (sample ? "active" : record.status === "inconclusive" ? "uncertain" : record.status === "passed" && runtimeReady ? "good" : record.hold ? "bad" : "");
-    setText(p.tag, label);
+    row.dataset.cause=record.category||"";
+    setText(p.tag, !sample && record.category && record.category!==label ? label+" · "+record.category : label);
+    p.check.disabled=busy||manualBusy||dirty||!runtimeReady||!!sample||!!s.group_sync_error||!saved.has(id);
+    p.check.title=dirty?"请先保存或撤销修改":"仅检测账号 #"+id;
+    p.progress.hidden=!sample;
+    if(sample)p.progress.value=Math.max(0,(sample.index||1)-1);
     p.model.className = sample ? "reason" : "result-model";
     const modelText = sample ? `${phaseName(sample.phase)}${sample.attempt > 1 ? ` · 第 ${sample.attempt - 1}/2 次重试` : ""}` : record.analysis?.predicted ? shortModel(record.analysis.predicted) : "";
     setText(p.model, modelText);

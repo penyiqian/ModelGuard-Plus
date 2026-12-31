@@ -2,6 +2,7 @@ package guard
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -18,9 +19,10 @@ type ActiveSample struct {
 // Activity is volatile and bounded. Only decisions, control intents/results,
 // manual requests and budget leases have synchronous durability requirements.
 type sampleRecorder struct {
-	engine *Engine
-	probe  Probe
-	index  int
+	engine   *Engine
+	probe    Probe
+	index    int
+	cooldown time.Time
 }
 type recordedSample struct {
 	recorder *sampleRecorder
@@ -92,6 +94,19 @@ func (p *recordedSample) Sample(ctx context.Context, externalProgress func(Sampl
 	})
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
+	if active := e.activeSamples[a.ID]; active != nil && active.Tokens > 0 {
+		spend := &e.Store.State.Spending
+		if spend.Day == start.Format(time.DateOnly) {
+			spend.Tokens += active.Tokens
+			if spend.Unknown > 0 {
+				spend.Unknown--
+			}
+		}
+	}
+	var httpErr *UpstreamHTTPError
+	if errors.As(err, &httpErr) && httpErr.RetryAfter > 0 {
+		recorder.cooldown = time.Now().UTC().Add(httpErr.RetryAfter)
+	}
 	outcome := "完成"
 	if err != nil {
 		outcome = "未完成"

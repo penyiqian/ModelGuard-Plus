@@ -40,8 +40,8 @@ func (e *Engine) targetGenerationLocked(id int64) uint64 { return e.targetGenera
 func (e *Engine) UpdateManagedTargets(targets []Target) error {
 	next := append([]Target{}, targets...)
 	sort.Slice(next, func(i, j int) bool { return next[i].AccountID < next[j].AccountID })
-	if len(next) > 100 {
-		return errors.New("分组成员超过 100 个；保留原监测目标")
+	if len(next) > MaxTargets {
+		return errors.New("分组成员超过 500 个；保留原监测目标")
 	}
 	for i, t := range next {
 		if t.AccountID <= 0 || (i > 0 && next[i-1].AccountID == t.AccountID) {
@@ -86,6 +86,14 @@ func (e *Engine) updateManagedTargetsLocked(next []Target) error {
 	e.managedTargetsSet = true
 	now := time.Now().UTC()
 	changed := false
+	for _, target := range next {
+		id := target.AccountID
+		if target.Enabled && !old[id].Enabled && e.Store.State.Records[id] == nil {
+			e.Store.State.Records[id] = &Record{AccountID: id, Model: target.Model, Expected: target.Expected, Status: StatusPending}
+			e.Store.Event(id, "target_added", "账号已加入监测", now)
+			changed = true
+		}
+	}
 	for id, r := range e.Store.State.Records {
 		t, present := current[id]
 		if !present || !t.Enabled {
@@ -96,9 +104,12 @@ func (e *Engine) updateManagedTargetsLocked(next []Target) error {
 				e.Store.Event(id, "target_archived", r.Reason, now)
 				changed = true
 			}
-		} else if r.Status == "archived" {
+		} else if r.Model != t.Model || r.Expected != t.Expected || r.Status == "archived" {
 			r.Status = "pending"
-			r.Reason = "账号重新加入监测，重新验证"
+			r.Category = ""
+			r.Streak = 0
+			r.Analysis = nil
+			r.Reason = "账号加入或模型变更，重新验证"
 			r.RecoveryPasses = 0
 			r.NextAt = now
 			e.Store.Event(id, "target_rejoined", r.Reason, now)
@@ -199,19 +210,19 @@ func discoveredTargets(c Config, accounts []AccountOption, enrolled map[int64]Ta
 			}
 		}
 	}
-	if len(groups) == 0 && len(targets) > 100 {
+	if len(groups) == 0 && len(targets) > MaxTargets {
 		// Keep explicit choices ahead of newly discovered accounts.
 		sort.SliceStable(targets, func(i, j int) bool {
 			_, left := existing[targets[i].AccountID]
 			_, right := existing[targets[j].AccountID]
 			return left && !right
 		})
-		for _, t := range targets[100:] {
+		for _, t := range targets[MaxTargets:] {
 			pending = append(pending, t.AccountID)
 		}
-		targets = targets[:100]
-	} else if len(targets)+len(pending) > 100 {
-		return nil, nil, errors.New("分组成员超过 100 个；保留原监测目标")
+		targets = targets[:MaxTargets]
+	} else if len(targets)+len(pending) > MaxTargets {
+		return nil, nil, errors.New("分组成员超过 500 个；保留原监测目标")
 	}
 	sort.Slice(targets, func(i, j int) bool { return targets[i].AccountID < targets[j].AccountID })
 	sort.Slice(pending, func(i, j int) bool { return pending[i] < pending[j] })
@@ -250,14 +261,7 @@ func (e *Engine) SetGroupSyncBlocked(blocked bool) {
 	e.publishLocked("")
 }
 func (e *Engine) resumeGroupSyncLocked() error {
-	if e.groupSyncBlocked {
-		now := time.Now().UTC()
-		for _, t := range e.targetsLocked() {
-			if r := e.Store.State.Records[t.AccountID]; r != nil && t.Enabled {
-				r.NextAt = now
-			}
-		}
-	}
+	// Reopening discovery must preserve every existing deadline.
 	if e.groupSyncBlocked || e.storageError != "" {
 		if err := e.save(); err != nil {
 			e.publishLocked(err.Error())

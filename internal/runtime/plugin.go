@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +26,7 @@ var Capability = metadata.Plugin.Capabilities[0].ID
 var Version = metadata.Version
 
 type Plugin struct {
+	updates updateStatus
 	v1.UnimplementedTransportPluginServer
 	mu                   sync.RWMutex
 	applyMu              sync.Mutex
@@ -162,12 +164,7 @@ func (p *Plugin) refreshAccounts(ctx context.Context, c guard.Config) (int, erro
 		}
 		p.accountsChecked = time.Now().UTC()
 		p.discoveryResultLocked(p.config, err)
-		base, current := c, p.config
-		base.ManualRequestID = ""
-		current.ManualRequestID = ""
-		base.StopRequestID = ""
-		current.StopRequestID = ""
-		syncGroups := c.SyncMembership() && reflect.DeepEqual(base, current)
+		syncGroups := c.SyncMembership() && reflect.DeepEqual(withoutActions(c), withoutActions(p.config))
 		if err != nil {
 			p.accountsError = err.Error()
 			p.cleanedIDs = nil
@@ -241,6 +238,7 @@ func sameRuntimeAuthority(a, b guard.Config) bool {
 	return a.AdminURL == b.AdminURL && a.AdminKey == b.AdminKey && a.DataDir == b.DataDir
 }
 func withoutActions(c guard.Config) guard.Config {
+	c.ManualIDs = nil
 	c.ManualRequestID, c.StopRequestID = "", ""
 	return c
 }
@@ -268,6 +266,9 @@ func (p *Plugin) ApplyConfig(ctx context.Context, r *v1.ApplyConfigRequest) (*v1
 	old, oldPending, oldStop := p.config, p.pendingManual, p.pendingStop
 	engine, cancel, done := p.engine, p.cancel, p.done
 	p.mu.RUnlock()
+	if oldPending != "" && oldPending == c.ManualRequestID && !slices.Equal(old.ManualIDs, c.ManualIDs) {
+		return &v1.ApplyConfigResponse{Message: "检测范围已变更，请重新发起检测"}, nil
+	}
 	if done != nil && reflect.DeepEqual(old, c) {
 		return &v1.ApplyConfigResponse{Applied: true, Message: "配置未变更"}, nil
 	}
@@ -417,6 +418,8 @@ func (p *Plugin) start(c guard.Config) (*guard.Engine, error) {
 	go func() {
 		defer close(done)
 		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() { defer wg.Done(); p.updateLoop(ctx) }()
 		if e != nil {
 			wg.Add(1)
 			go func() { defer wg.Done(); e.Run(ctx) }()
@@ -478,7 +481,7 @@ func (p *Plugin) TestConfig(ctx context.Context, r *v1.TestConfigRequest) (*v1.T
 				return p.testResponse(start, false, err.Error(), meta), nil
 			}
 		}
-		if err := engine.RequestManual(request); err != nil {
+		if err := engine.RequestAccounts(request, c.ManualIDs); err != nil {
 			meta["code"] = "manual_not_accepted"
 			return p.testResponse(start, false, err.Error(), meta), nil
 		}
@@ -487,7 +490,7 @@ func (p *Plugin) TestConfig(ctx context.Context, r *v1.TestConfigRequest) (*v1.T
 		p.mu.Unlock()
 		meta["code"] = "manual_queued"
 		meta["accepted"] = true
-		return p.testResponse(start, true, "已加入检测队列，将按并发上限逐个检测已选账号", meta), nil
+		return p.testResponse(start, true, "已将指定账号加入检测队列", meta), nil
 	}
 	// v1's iframe bridge tests saved configuration. Reject a stale request
 	// rather than presenting its result as the current runtime's connection.

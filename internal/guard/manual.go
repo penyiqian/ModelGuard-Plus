@@ -11,19 +11,34 @@ import (
 // RequestManual durably queues one explicitly requested round. Idle slots start
 // immediately, even when another scheduled account is still streaming.
 func (e *Engine) RequestManual(id string) error {
+	return e.RequestAccounts(id, nil)
+}
+
+// Nil means an explicit full run. A stale or empty subset must never expand.
+func (e *Engine) RequestAccounts(id string, ids []int64) error {
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
 	if e.stopped.Load() || e.Suspended.Load() {
 		return errors.New("监测正在应用配置或已停止，请稍后重试")
 	}
+	if e.Config.SyncMembership() && e.groupSyncBlocked {
+		return errors.New("账号列表同步未完成，请刷新后重试")
+	}
 	if id == "" || id == e.lastManual {
 		return errors.New("此检测请求已处理，请重新点击立即检测")
 	}
+	wanted := make(map[int64]bool, len(ids))
+	for _, accountID := range ids {
+		wanted[accountID] = true
+	}
 	targets := []Target{}
 	for _, t := range e.targetsLocked() {
-		if t.Enabled {
+		if t.Enabled && (ids == nil || wanted[t.AccountID]) {
 			targets = append(targets, t)
 		}
+	}
+	if ids != nil && (len(targets) != len(ids) || len(ids) == 0) {
+		return errors.New("指定账号已退出监测或重复，请刷新后重试")
 	}
 	if len(targets) == 0 {
 		return errors.New("请先选择至少一个检测账号并保存")
@@ -38,6 +53,9 @@ func (e *Engine) RequestManual(id string) error {
 		e.ManualBusy.Store(false)
 		e.publishLocked(err.Error())
 		return err
+	}
+	for _, t := range targets {
+		e.Store.Event(t.AccountID, "manual_check", "手动检测已入队", time.Now().UTC())
 	}
 	e.lastManual = id
 	e.manualTargets = targets
@@ -124,10 +142,12 @@ func (e *Engine) runManual(ctx context.Context, id string) {
 	defer cancel()
 	e.stateMu.Lock()
 	run := &ManualRun{ID: id, Status: "running", StartedAt: time.Now().UTC(), RequestedAt: time.Now().UTC()}
+	targets := e.targetsLocked()
 	if queued := e.Store.State.Manual; queued != nil && queued.ID == id && queued.Status == "queued" {
 		run.RequestedAt = queued.RequestedAt
+		targets = e.manualTargets
 	}
-	targets := append([]Target(nil), e.targetsLocked()...)
+	targets = append([]Target(nil), targets...)
 	for _, t := range targets {
 		if t.Enabled {
 			run.Total++

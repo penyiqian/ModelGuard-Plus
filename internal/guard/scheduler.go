@@ -168,7 +168,9 @@ func (e *Engine) Run(ctx context.Context) {
 					heap.Push(&queue, scheduledTarget{target: manualTarget, due: now, manualID: manualID})
 					continue
 				}
-				if !e.Config.Enabled {
+				// Drain the manual command before starting a due round. Otherwise a
+				// fast newly added account can finish before the command is read.
+				if !e.Config.Enabled || e.ManualQueued.Load() {
 					continue
 				}
 				due := e.readyAt
@@ -277,7 +279,7 @@ func (e *Engine) Run(ctx context.Context) {
 				run.CurrentIDs = nil
 				run.Message = "正在检测；空闲名额持续处理队列"
 				for _, target := range e.manualTargets {
-					if work := active[target.AccountID]; work != nil && !work.done.Load() && work.ctx.Err() == nil && work.epoch == e.stopEpoch {
+					if work := active[target.AccountID]; work != nil && work.target == target && !work.done.Load() && work.ctx.Err() == nil && work.epoch == e.stopEpoch {
 						work.manualID = id
 						e.manualStartedLocked(run, target.AccountID)
 					} else {

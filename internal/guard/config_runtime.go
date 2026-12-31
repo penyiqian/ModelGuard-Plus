@@ -3,14 +3,69 @@ package guard
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"net"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 )
 
+func containsTargets(next, previous []Target) bool {
+	byID := map[int64]Target{}
+	for _, t := range next {
+		byID[t.AccountID] = t
+	}
+	for _, t := range previous {
+		if byID[t.AccountID] != t {
+			return false
+		}
+	}
+	return true
+}
+
+func configChanges(old, next Config) string {
+	var changes []string
+	change := func(label string, before, after any) {
+		if before != after {
+			changes = append(changes, fmt.Sprintf("%s %v → %v", label, before, after))
+		}
+	}
+	switches := map[bool]string{true: "开", false: "关"}
+	change("定时巡检", switches[old.Enabled], switches[next.Enabled])
+	change("自动加入", switches[old.AutoJoin], switches[next.AutoJoin])
+	change("自动清理", switches[old.AutoCleanup], switches[next.AutoCleanup])
+	change("自动暂停", switches[old.AutoPause], switches[next.AutoPause])
+	change("自动恢复", switches[old.AutoRecover], switches[next.AutoRecover])
+	change("家族匹配", switches[old.FamilyMatch], switches[next.FamilyMatch])
+	change("并发", old.Concurrency, next.Concurrency)
+	change("巡检秒数", old.NormalSeconds, next.NormalSeconds)
+	change("失败重试秒数", old.RetrySeconds, next.RetrySeconds)
+	change("每日请求上限", old.DailyRequests, next.DailyRequests)
+	change("单账号每日请求上限", old.Policy.AccountRequests, next.Policy.AccountRequests)
+	change("每日 Token 上限", old.Policy.DailyTokens, next.Policy.DailyTokens)
+	change("每月预估费用上限", old.Policy.MonthlyLimit, next.Policy.MonthlyLimit)
+	change("请求估价", old.Policy.RequestPrice, next.Policy.RequestPrice)
+	change("自动检查更新", switches[!old.Policy.DisableUpdates], switches[!next.Policy.DisableUpdates])
+	modes := map[string]string{"": "固定", "smart": "智能", "saving": "节省"}
+	change("巡检模式", modes[old.Policy.Mode], modes[next.Policy.Mode])
+	if !maps.Equal(old.Providers, next.Providers) {
+		changes = append(changes, "供应商标注已更新")
+	}
+	if !slices.Equal(old.Targets, next.Targets) {
+		changes = append(changes, fmt.Sprintf("账号设置已更新（%d → %d 条）", len(old.Targets), len(next.Targets)))
+	}
+	if len(changes) == 0 {
+		return "监测策略已更新"
+	}
+	return strings.Join(changes, " · ")
+}
+
 func cloneConfig(c Config) Config {
 	c.Targets = append([]Target(nil), c.Targets...)
+	c.Providers = maps.Clone(c.Providers)
+	c.ManualIDs = slices.Clone(c.ManualIDs)
 	c.ExcludedIDs = slices.Clone(c.ExcludedIDs)
 	c.GroupIDs = append([]int64(nil), c.GroupIDs...)
 	return c
@@ -54,7 +109,7 @@ func (e *Engine) UpdateConfig(c Config) error {
 		return errors.New("配置值超出允许范围")
 	}
 	c = cloneConfig(c)
-	groupChanged := old.AutoJoin != c.AutoJoin || old.AutoCleanup != c.AutoCleanup || !slices.Equal(old.ExcludedIDs, c.ExcludedIDs) || !slices.Equal(old.GroupIDs, c.GroupIDs) || old.GroupModel != c.GroupModel || old.GroupExpected != c.GroupExpected || !slices.Equal(old.Targets, c.Targets)
+	scopeChanged := old.AutoJoin != c.AutoJoin || old.AutoCleanup != c.AutoCleanup || !slices.Equal(old.ExcludedIDs, c.ExcludedIDs) || !slices.Equal(old.GroupIDs, c.GroupIDs) || old.GroupModel != c.GroupModel || old.GroupExpected != c.GroupExpected
 	// Preserve old membership long enough to invalidate removed generations.
 	oldTargets := append([]Target(nil), e.targetsLocked()...)
 	e.Config = c
@@ -68,7 +123,7 @@ func (e *Engine) UpdateConfig(c Config) error {
 			return err
 		}
 		e.groupSyncBlocked = false
-	} else if groupChanged {
+	} else if scopeChanged || !containsTargets(c.Targets, old.Targets) {
 		for _, target := range oldTargets {
 			e.invalidateTargetLocked(target.AccountID)
 		}
@@ -81,14 +136,22 @@ func (e *Engine) UpdateConfig(c Config) error {
 		}
 	}
 	now := time.Now().UTC()
+	reschedule := old.NormalSeconds != c.NormalSeconds || old.RetrySeconds != c.RetrySeconds || old.RecoverySpacingSeconds != c.RecoverySpacingSeconds || old.QuarantineSeconds != c.QuarantineSeconds || old.Policy.Mode != c.Policy.Mode || old.Policy.MinSeconds != c.Policy.MinSeconds || old.Policy.MaxSeconds != c.Policy.MaxSeconds
 	for id, r := range e.Store.State.Records {
+		if r.Category == "预算不足" && (old.DailyRequests != c.DailyRequests || old.Policy != c.Policy) {
+			r.NextAt = now
+			continue
+		}
+		if !reschedule || r.Status == StatusPending || r.Category == "预算不足" {
+			continue
+		}
 		if e.inFlight[id] || r.CheckedAt.IsZero() || r.Status == StatusArchived {
 			continue
 		}
 		interval := c.RetrySeconds
 		switch r.Status {
 		case StatusPassed:
-			interval = c.NormalSeconds
+			interval = normalInterval(c, r.Streak)
 		case StatusQuarantined, StatusRecoveryReady:
 			interval = c.QuarantineSeconds
 		}
@@ -103,7 +166,7 @@ func (e *Engine) UpdateConfig(c Config) error {
 			r.NextAt = nextBudgetReset(now)
 		}
 	}
-	e.Store.Event(0, "config_applied", "检测策略已热更新；进行中的采样继续，后续决策使用新配置", now)
+	e.Store.Event(0, "config_applied", configChanges(old, c), now)
 	if err := e.save(); err != nil {
 		e.publishLocked(err.Error())
 		return err
