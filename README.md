@@ -187,3 +187,7 @@ python3 -m http.server 18971
 `state.json` 使用紧凑 JSON 和原子提交，暂停／恢复等关键状态仍同步落盘。`state.json.prev` 保存上一版有效状态；主文件损坏时提供恢复位置，不会静默采用旧状态。请求预算使用 16 次一组的保守持久化预留：正常退出保存准确用量，异常断电最多多计 15 次未使用额度，避免重启后重复使用已消耗预算。每日额度仍按 UTC 日界重置。
 
 Health 按修订号缓存状态与账号 JSON；进度变化只标记脏数据，读取时才构建快照。界面复用账号与监测记录行，保留输入焦点和未保存内容。
+
+## 星标历史
+
+[![ModelGuard-Plus 的 GitHub 星标历史](https://api.star-history.com/svg?repos=penyiqian/ModelGuard-Plus&type=Date)](https://www.star-history.com/#penyiqian/ModelGuard-Plus&Date)
