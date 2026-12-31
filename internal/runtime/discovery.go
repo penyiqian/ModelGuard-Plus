@@ -70,11 +70,10 @@ func (p *Plugin) wakeDiscoveryLocked(force bool) {
 	}
 }
 
-func (p *Plugin) discoveryLoop(ctx context.Context, _ guard.Config) {
+func (p *Plugin) discoveryLoop(ctx context.Context, refresh bool) {
 	p.mu.RLock()
 	wake := p.discoveryWake
 	p.mu.RUnlock()
-	refresh := true
 	for {
 		if err := ctx.Err(); err != nil {
 			return

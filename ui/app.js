@@ -1,5 +1,6 @@
 "use strict";
 function markDirty(){
+  retryScope = null;
   saveError = "";
   dirty=true;collectDrafts();
   for(const row of $("targets").querySelectorAll("tr[data-account-id]")){
@@ -142,34 +143,48 @@ async function runChecks(ids=null,force=false){
   if(!$("configForm").reportValidity())return;
   if(!validateGroups())return;
   const draft=readConfig(),wasOnboarding=onboarding;
-  const added = draft.targets.filter(t => t.enabled &&
-    !configured.get(t.account_id)?.enabled && !automatic.has(t.account_id));
   const dynamic = savedConfig.auto_join || savedConfig.auto_cleanup || savedConfig.group_ids?.length;
   const scopeChanged = dirty && !ids && (
     !settingMatches("group_ids", draft.group_ids, savedConfig.group_ids) ||
     !settingMatches("auto_join", draft.auto_join, savedConfig.auto_join) ||
     !settingMatches("excluded_ids", draft.excluded_ids, savedConfig.excluded_ids) ||
-    (draft.group_ids.length && draft.group_model && !savedConfig.group_model));
+    (draft.group_ids.length && (draft.group_model !== (savedConfig.group_model || "") ||
+      draft.group_expected !== (savedConfig.group_expected || ""))));
   if(!ids && !draft.targets.some(currentTarget)&&!draft.group_ids.length&&!(draft.auto_join&&automatic.size)){message("请先勾选至少一个检测账号",true);$("accountSearch").focus();return;}
+  const retry = !dirty && !ids ? retryScope : null;
   busy=true;stateEpoch++;updateControls();
   try{
     // Compare the draft with a confirmed pre-save membership. A failed or
     // incomplete discovery must not turn every configured account into a new one.
     const baseline = dirty && dynamic && membershipUnconfirmed(lastStatus)
       ? await confirmedMembership() : lastStatus;
-    const monitored = new Set(activeTargets(baseline).filter(t => t.enabled).map(t => t.account_id));
-    if (dirty && added.length && !scopeChanged) {
-      ids = added.filter(t => currentTarget(t) && !monitored.has(t.account_id)).map(t => t.account_id);
-    }
-    if (dirty) await saveConfig();
-    if (scopeChanged) {
-      // Resolve dynamic members from the host after it has applied the new scope.
-      const status = await confirmedMembership();
-      ids = status.targets.filter(t => currentTarget(t) && !monitored.has(t.account_id)).map(t => t.account_id);
-    }
-    if (ids?.length === 0) {
-      message("配置已保存，未发现需要检测的新增账号");
-      return;
+    const monitored = new Map(activeTargets(baseline).filter(t => t.enabled).map(t => [t.account_id,t]));
+    if (dirty || retry) {
+      // null means an explicit full run. Empty changes must never send it.
+      const before = retry?.before || monitored;
+      const resolveMembers = retry ? !retry.ids : scopeChanged;
+      const changed = target => {
+        if (!currentTarget(target)) return false;
+        const prior = before.get(target.account_id) || (!resolveMembers && configured.get(target.account_id));
+        return !prior?.enabled || prior.model !== target.model || prior.expected !== target.expected;
+      };
+      if (retry) ids = retry.ids;
+      else {
+        if (!resolveMembers) ids = draft.targets.filter(changed).map(t => t.account_id);
+        await saveConfig();
+        retryScope = {before, ids};
+      }
+      if (resolveMembers) {
+        const status = await confirmedMembership();
+        ids = status.targets.filter(changed).map(t => t.account_id);
+        retryScope.ids = ids;
+      }
+      if (!ids.length) {
+        retryScope = null;
+        message("配置已保存，没有新增或换模的账号");
+        await refresh(true);
+        return;
+      }
     }
     // Load the committed host config; do not overwrite it with stale UI state.
     const current=await send("config.load");
@@ -187,6 +202,7 @@ async function runChecks(ids=null,force=false){
     const accepted=receipt?.accepted&&receipt.id===config.manual_request_id;
     const matching=status.state?.manual?.id===config.manual_request_id;
     if(!accepted&&!matching&&!(status.manual_busy&&!status.diagnostic))throw new Error("未收到本次检测的入队回执，请刷新状态后重试");
+    retryScope = null;
     message(started.result.message||"已加入检测队列");
     render(status);
     if(wasOnboarding){$("configPanel").open=false;$("runTitle").setAttribute("tabindex","-1");$("runTitle").focus({preventScroll:true});}

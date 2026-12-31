@@ -90,3 +90,64 @@ func TestHealthCountsOnlyTargetsInLastSuccessfulDiscovery(t *testing.T) {
 	p.cacheAccountsLocked(nil)
 	check(0)
 }
+
+func TestLocalSaveDoesNotRefreshDirectory(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Write([]byte(`{"code":0,"data":{"items":[],"total":0,"page":1}}`))
+	}))
+	defer server.Close()
+	api, p := grpcFixture(t)
+	defer p.Close()
+	c := guard.DefaultConfig()
+	c.DataDir = t.TempDir()
+	c.AdminURL = server.URL
+	c.AdminKey = "mock"
+	c.Policy.DisableUpdates = true
+	target := guard.Target{AccountID: 1, Enabled: true, Model: "gpt-6.1-terra", Expected: "gpt-6.1-terra"}
+	apply := func() {
+		t.Helper()
+		raw, _ := json.Marshal(c)
+		res, err := api.ApplyConfig(t.Context(), &v1.ApplyConfigRequest{ConfigJson: raw})
+		if err != nil || !res.Applied {
+			t.Fatal(res, err)
+		}
+	}
+	apply()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		p.mu.RLock()
+		loaded := !p.accountsUpdated.IsZero()
+		p.mu.RUnlock()
+		if loaded {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	first := time.Now()
+	c.Targets = []guard.Target{target}
+	apply()
+	var snapshot struct{ State guard.State }
+	if err := json.Unmarshal([]byte(p.engine.Snapshot()), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if r := snapshot.State.Records[1]; r == nil || r.NextAt.Before(first.Add(time.Duration(c.NormalSeconds)*time.Second)) {
+		t.Fatal("first selection was not scheduled", r)
+	}
+	p.mu.RLock()
+	epoch := p.accountsEpoch
+	p.mu.RUnlock()
+	target.AccountID = 2
+	c.Targets = append(c.Targets, target)
+	apply()
+	c.Targets = c.Targets[:1]
+	apply()
+	c.AutoPause = true
+	apply()
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.accountsEpoch != epoch || p.discoveryRefresh || requests.Load() != 1 {
+		t.Fatal("local save restarted discovery", requests.Load())
+	}
+}

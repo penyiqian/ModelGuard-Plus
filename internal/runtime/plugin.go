@@ -164,7 +164,7 @@ func (p *Plugin) refreshAccounts(ctx context.Context, c guard.Config) (int, erro
 		}
 		p.accountsChecked = time.Now().UTC()
 		p.discoveryResultLocked(p.config, err)
-		syncGroups := c.SyncMembership() && reflect.DeepEqual(withoutActions(c), withoutActions(p.config))
+		syncGroups := c.SyncMembership() && !membershipChanged(c, p.config)
 		if err != nil {
 			p.accountsError = err.Error()
 			p.cleanedIDs = nil
@@ -237,6 +237,17 @@ func (p *Plugin) ValidateConfig(ctx context.Context, r *v1.ValidateConfigRequest
 func sameRuntimeAuthority(a, b guard.Config) bool {
 	return a.AdminURL == b.AdminURL && a.AdminKey == b.AdminKey && a.DataDir == b.DataDir
 }
+
+// Local edits must not restart discovery or invalidate compatible responses.
+func membershipChanged(a, b guard.Config) bool {
+	if !a.SyncMembership() && !b.SyncMembership() {
+		return false
+	}
+	return a.AutoJoin != b.AutoJoin || a.AutoCleanup != b.AutoCleanup ||
+		a.GroupModel != b.GroupModel || a.GroupExpected != b.GroupExpected ||
+		!slices.Equal(a.GroupIDs, b.GroupIDs) || !slices.Equal(a.ExcludedIDs, b.ExcludedIDs) ||
+		!slices.Equal(a.Targets, b.Targets)
+}
 func withoutActions(c guard.Config) guard.Config {
 	c.ManualIDs = nil
 	c.ForceCheck = false
@@ -294,7 +305,8 @@ func (p *Plugin) ApplyConfig(ctx context.Context, r *v1.ApplyConfigRequest) (*v1
 		p.mu.Lock()
 		p.config = c
 		p.saveCommandsLocked(old, c)
-		if !actionOnly {
+		if membershipChanged(old, c) {
+			p.accountsLoading = false
 			p.accountsEpoch++
 			p.cleanedIDs = nil
 			p.groupSyncError = ""
@@ -302,7 +314,7 @@ func (p *Plugin) ApplyConfig(ctx context.Context, r *v1.ApplyConfigRequest) (*v1
 			p.discoveryFailures = 0
 			p.discoverySuspended = false
 			p.discoveryInterval = baseDiscoveryInterval(c)
-			p.wakeDiscoveryLocked(true)
+			p.wakeDiscoveryLocked(c.SyncMembership())
 		}
 		p.mu.Unlock()
 		message := "配置已保存并应用，当前检测继续执行"
@@ -318,9 +330,13 @@ func (p *Plugin) ApplyConfig(ctx context.Context, r *v1.ApplyConfigRequest) (*v1
 		cancel()
 		<-done
 	}
-	e, err := p.start(c)
+	var initial *guard.Config
+	if done != nil && engine == nil && sameRuntimeAuthority(old, c) {
+		initial = &old
+	}
+	e, err := p.start(c, initial)
 	if err != nil {
-		_, restore := p.start(old)
+		_, restore := p.start(old, nil)
 		if restore != nil {
 			p.mu.Lock()
 			p.engine, p.cancel, p.done = nil, nil, nil
@@ -354,7 +370,7 @@ func (p *Plugin) ApplyConfig(ctx context.Context, r *v1.ApplyConfigRequest) (*v1
 	}
 	return &v1.ApplyConfigResponse{Applied: true, Message: message}, nil
 }
-func (p *Plugin) start(c guard.Config) (*guard.Engine, error) {
+func (p *Plugin) start(c guard.Config, previous *guard.Config) (*guard.Engine, error) {
 	var e *guard.Engine
 	// Keep existing ownership/history visible even after the last target is
 	// deselected. An unconfigured fresh installation need not create a store.
@@ -388,7 +404,18 @@ func (p *Plugin) start(c guard.Config) (*guard.Engine, error) {
 		admin.EnrichFresh = func(ctx context.Context, a *guard.Account) error { return enrich(ctx, a, true) }
 		probe := &guard.Prober{Resolve: p.resolve}
 		var err error
-		e, err = guard.NewEngine(c, p.detector, admin, probe)
+		initial := c
+		if previous != nil {
+			// The connection-only runtime has no scheduler yet. Apply the first
+			// saved selection through the same scheduling path as later edits.
+			initial = *previous
+		}
+		e, err = guard.NewEngine(initial, p.detector, admin, probe)
+		if err == nil && previous != nil {
+			if err = e.UpdateConfig(c); err != nil {
+				e.Store.Close()
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -408,7 +435,8 @@ func (p *Plugin) start(c guard.Config) (*guard.Engine, error) {
 	p.cleanedIDs = nil
 	p.groupSyncPending = nil
 	p.groupSyncError = ""
-	p.accountsLoading = strings.TrimSpace(c.AdminKey) != ""
+	refresh := previous == nil || c.SyncMembership() || p.accountsUpdated.IsZero() || p.accountsError != ""
+	p.accountsLoading = refresh && strings.TrimSpace(c.AdminKey) != ""
 	p.discoveryWake = make(chan struct{}, 1)
 	p.discoveryRefresh = false
 	p.discoveryInterval = baseDiscoveryInterval(c)
@@ -431,7 +459,7 @@ func (p *Plugin) start(c guard.Config) (*guard.Engine, error) {
 			wg.Add(1)
 			go func() { defer wg.Done(); e.Run(ctx) }()
 		}
-		p.discoveryLoop(ctx, c)
+		p.discoveryLoop(ctx, refresh)
 		wg.Wait()
 	}()
 	return e, nil

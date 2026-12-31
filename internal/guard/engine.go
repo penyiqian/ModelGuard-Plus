@@ -19,6 +19,7 @@ type Engine struct {
 	reservedRequests  int
 	managedTargets    []Target
 	managedTargetsSet bool
+	planNewMembers    bool
 	targetGenerations map[int64]uint64
 	groupSyncBlocked  bool
 
@@ -190,7 +191,7 @@ func (e *Engine) tickTargets(ctx context.Context, now time.Time, selected []Targ
 		return a.NextAt.Before(b.NextAt)
 	})
 	for _, t := range targets {
-		if !t.Enabled || !e.targetEnabledLocked(t.AccountID) {
+		if (!force && !e.Config.Enabled) || !t.Enabled || !e.targetEnabledLocked(t.AccountID) {
 			continue
 		}
 		currentTarget := false
@@ -222,12 +223,7 @@ func (e *Engine) tickTargets(ctx context.Context, now time.Time, selected []Targ
 		}
 
 		if r.Model != t.Model || r.Expected != t.Expected {
-			// A new model needs fresh samples, but the pause belongs to the account.
-			*r = Record{
-				AccountID: t.AccountID, Model: t.Model, Expected: t.Expected, Status: "unverified",
-				QuotaObservedAt: r.QuotaObservedAt, AuthBlocked: r.AuthBlocked, AuthVersion: r.AuthVersion, CooldownUntil: r.CooldownUntil, QuotaWindow: r.QuotaWindow,
-				Hold: r.Hold, Pending: r.Pending, PausedAt: r.PausedAt, PauseUpdatedAt: r.PauseUpdatedAt,
-			}
+			r.changeModel(t)
 		}
 		if !force && now.Before(r.NextAt) {
 			continue
@@ -520,8 +516,9 @@ func (e *Engine) pause(ctx context.Context, before Account, r *Record, now time.
 	if !e.targetEnabledLocked(r.AccountID) || generation != e.targetGenerationLocked(r.AccountID) {
 		return e.save()
 	}
+	id := r.AccountID
 	e.stateMu.Unlock()
-	latest, err := e.Admin.Account(ctx, r.AccountID)
+	latest, err := e.Admin.Account(ctx, id)
 	e.stateMu.Lock()
 	if !e.targetEnabledLocked(r.AccountID) || generation != e.targetGenerationLocked(r.AccountID) {
 		return e.save()
@@ -565,7 +562,7 @@ func (e *Engine) pause(ctx context.Context, before Account, r *Record, now time.
 	}
 	e.publishLocked("")
 	e.stateMu.Unlock()
-	paused, err := e.Admin.Pause(controlCtx, r.AccountID)
+	paused, err := e.Admin.Pause(controlCtx, id)
 	e.stateMu.Lock()
 	if err != nil {
 		// A lost response does not prove the server failed to pause. Preserve
@@ -600,8 +597,9 @@ func (e *Engine) recover(ctx context.Context, r *Record, now time.Time, generati
 	if !e.targetEnabledLocked(r.AccountID) || generation != e.targetGenerationLocked(r.AccountID) {
 		return e.save()
 	}
+	id := r.AccountID
 	e.stateMu.Unlock()
-	latest, err := e.Admin.Account(ctx, r.AccountID)
+	latest, err := e.Admin.Account(ctx, id)
 	e.stateMu.Lock()
 	if !e.targetEnabledLocked(r.AccountID) || generation != e.targetGenerationLocked(r.AccountID) {
 		return e.save()
@@ -645,7 +643,7 @@ func (e *Engine) recover(ctx context.Context, r *Record, now time.Time, generati
 	}
 	e.publishLocked("")
 	e.stateMu.Unlock()
-	resumed, err := e.Admin.Resume(controlCtx, r.AccountID)
+	resumed, err := e.Admin.Resume(controlCtx, id)
 	e.stateMu.Lock()
 	if err == nil && !resumed.Schedulable {
 		err = errors.New("恢复结果未确认")

@@ -73,11 +73,11 @@ function updateControls(){
   $("stopNow").hidden=!(manualBusy||batchBusy||lastStatus?.manual_queued);
   $("stopNow").disabled=busy||!runtimeReady;
   $("runNow").disabled=busy||manualBusy||(batchBusy&&dirty&&hardConfigChanged())||!runtimeReady||!loaded||!!lastStatus?.runtime_error;
-  $("runLabel").textContent=manualBusy?"检测中…":dirty?"保存并立即检测":"立即检测";
+  $("runLabel").textContent=manualBusy?"检测中…":dirty?"保存并立即检测":retryScope?"重试指定账号":"立即检测";
   $("runNow").setAttribute("aria-busy",String(busy||manualBusy));
   $("saveState").textContent=saveError || (busy?"正在保存…":dirty?(hardBlocked?"连接或目录修改需停止当前检测后保存":(batchBusy||manualBusy)?"有未保存的修改 · 保存后立即生效":"有未保存的修改"):"已保存");$("settingsHint").textContent=dirty?"有未保存修改":"按需调整";
   $("saveState").dataset.dirty=String(dirty);
-  $("runNow").title=lastStatus?.runtime_error?"监测服务需要修复；可修改配置并重新保存":runtimeReady?(dirty?"有新增账号时只检测新增账号":"立即检测已选择的账号"):"请先在 Sub2API 插件管理页启用插件";
+  $("runNow").title=lastStatus?.runtime_error?"监测服务需要修复；可修改配置并重新保存":runtimeReady?(dirty||retryScope?"只检测新增或换模的账号":"立即检测已选择的账号"):"请先在 Sub2API 插件管理页启用插件";
   for(const row of monitorRows.values()){
     row._parts.check.disabled=busy||manualBusy||dirty||!runtimeReady||!row._parts.progress.hidden||!!lastStatus?.group_sync_error;
   }

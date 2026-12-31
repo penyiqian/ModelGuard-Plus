@@ -4,6 +4,7 @@ const token = new URLSearchParams(location.hash.slice(1)).get("bridge_token");
 const pending = new Map();
 let lastStatus = null;
 let models = [], accounts = [], loaded = false, polling = false, accountSignature = "";
+let retryScope = null;
 let saveError = "", staleTargets = null;
 let accountsByID = new Map(), statusCatalog = {}, defaults = {};
 const accountRows = new Map(), monitorRows = new Map(), historyRows = new Map(), eventRows = new Map();

@@ -257,3 +257,47 @@ for (const scenario of ['failed sync', 'initial sync', 'sync still failing', 'in
     assert.deepEqual(Array.from(commands[0].config.manual_ids),[3]);
   });
 }
+
+for (const action of ['save', 'model', 'remove', 'settings']) {
+  test('dirty ' + action + ' never creates an implicit full check', async t => {
+    const targets = [1, 2].map(account_id => ({account_id, enabled:true, model:'gpt-6.1-terra', expected:'gpt-6.1-terra'}));
+    const {dom,w,calls} = await setup({config:{targets}, state:{targets}});
+    t.after(() => dom.window.close());
+    const d = w.document;
+    const row = d.querySelector('#targets tr[data-account-id="2"]');
+    if (action === 'remove') row.querySelector('[data-field="enabled"]').click();
+    else if (action === 'settings') d.getElementById('auto_pause').click();
+    else {
+      const input = row.querySelector('[data-field="model"]');
+      input.value = 'gpt-6.3-astra';
+      input.dispatchEvent(new w.Event('input', {bubbles:true}));
+    }
+    d.getElementById(action === 'save' ? 'save' : 'runNow').click();
+    await tick();
+    const saves = calls.filter(m => m.type === 'config.save');
+    assert.equal(saves.length, action === 'model' ? 2 : 1);
+    if (action === 'model') assert.deepEqual(Array.from(saves[1].config.manual_ids), [2]);
+    else assert.ok(!calls.some(m => m.type === 'config.test' || m.config?.manual_request_id));
+  });
+}
+
+test('a rejected scoped command retries only the saved selection', async t => {
+  let reject = true;
+  const {dom,w,calls} = await setup({respond({m,response,state}) {
+    if (reject && m.type === 'config.test') {
+      reject = false;
+      state.manual_busy = false;
+      response.result = {success:false, message:'暂时无法入队'};
+    }
+  }});
+  t.after(() => dom.window.close());
+  const d = w.document;
+  d.querySelector('#targets tr[data-account-id="2"] [data-field="enabled"]').click();
+  d.getElementById('runNow').click();
+  await tick();
+  assert.equal(d.getElementById('runLabel').textContent, '重试指定账号');
+  d.getElementById('runNow').click();
+  await tick();
+  const commands = calls.filter(m => m.type === 'config.save' && m.config.manual_request_id);
+  assert.deepEqual(commands.map(m => Array.from(m.config.manual_ids)), [[2], [2]]);
+});

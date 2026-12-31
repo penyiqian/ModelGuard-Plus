@@ -281,11 +281,29 @@ func (s *Store) readAudit(name string) (bool, int, int64, error) {
 	}
 	return true, count, stat.Size(), nil
 }
+
+// Save appends audit entries before replacing state.json. If the state write
+// fails, remove this rejected config batch, preserving older queued events.
+func (s *Store) rollbackConfigAudit(pending []Event, offset int64, count int) {
+	appended := len(s.pendingAudit) == 0
+	s.pendingAudit = pending
+	if appended {
+		if count >= auditRotateEvents || offset >= auditRotateBytes {
+			count, offset = 0, 0
+		}
+		s.auditRepairTo = &offset
+		s.auditCount, s.auditBytes = count, offset
+	}
+	if s.auditRepairTo != nil {
+		_ = s.flushAudit() // On failure the next save retries the truncation.
+	}
+}
+
 func (s *Store) flushAudit() error {
-	if len(s.pendingAudit) == 0 {
+	if len(s.pendingAudit) == 0 && s.auditRepairTo == nil {
 		return nil
 	}
-	if s.auditCount >= auditRotateEvents || s.auditBytes >= auditRotateBytes {
+	if s.auditRepairTo == nil && (s.auditCount >= auditRotateEvents || s.auditBytes >= auditRotateBytes) {
 		if err := os.Rename(filepath.Join(s.dir, "audit.jsonl"), filepath.Join(s.dir, "audit.jsonl.1")); err != nil {
 			return errors.New("无法轮转审计日志")
 		}
@@ -305,6 +323,9 @@ func (s *Store) flushAudit() error {
 			return errors.New("审计日志待修复写入未完成")
 		}
 		s.auditRepairTo = nil
+		if len(s.pendingAudit) == 0 {
+			return f.Close()
+		}
 	}
 	before, err := f.Stat()
 	if err != nil {

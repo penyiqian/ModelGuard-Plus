@@ -118,30 +118,20 @@ func (e *Engine) UpdateConfig(c Config) error {
 	}
 	c = cloneConfig(c)
 	scopeChanged := old.AutoJoin != c.AutoJoin || old.AutoCleanup != c.AutoCleanup || !slices.Equal(old.ExcludedIDs, c.ExcludedIDs) || !slices.Equal(old.GroupIDs, c.GroupIDs) || old.GroupModel != c.GroupModel || old.GroupExpected != c.GroupExpected
-	// Preserve old membership long enough to invalidate removed generations.
-	oldTargets := append([]Target(nil), e.targetsLocked()...)
-	e.Config = c
+	oldTargets := e.targetsLocked()
+	// Workers hold record pointers across network I/O. Stage the edits, then
+	// copy committed values into the original objects under stateMu.
+	original := e.Store.State
+	staged := e.Store.snapshotState()
+	staged.Manual = original.Manual
+	e.Store.State = staged
+	pending := slices.Clone(e.Store.pendingAudit)
+	auditOffset, auditCount := e.Store.auditBytes, e.Store.auditCount
+	var next []Target
 	if !c.SyncMembership() {
-		next := append([]Target{}, c.Targets...)
+		next = slices.Clone(c.Targets)
 		sort.Slice(next, func(i, j int) bool { return next[i].AccountID < next[j].AccountID })
-		if !e.managedTargetsSet {
-			e.managedTargets, e.managedTargetsSet = oldTargets, true
-		}
-		if err := e.updateManagedTargetsLocked(next); err != nil {
-			return err
-		}
-		e.groupSyncBlocked = false
-	} else if scopeChanged || !containsTargets(c.Targets, old.Targets) {
-		for _, target := range oldTargets {
-			e.invalidateTargetLocked(target.AccountID)
-		}
-		e.groupSyncBlocked = true
-		e.managedTargets, e.managedTargetsSet = oldTargets, true
-	}
-	if old.AutoPause != c.AutoPause || old.AutoRecover != c.AutoRecover {
-		for _, cancel := range e.controlCancels {
-			cancel()
-		}
+		e.Store.reconcileTargets(oldTargets, next, c, true)
 	}
 	now := time.Now().UTC()
 	reschedule := old.NormalSeconds != c.NormalSeconds || old.RetrySeconds != c.RetrySeconds || old.RecoverySpacingSeconds != c.RecoverySpacingSeconds || old.QuarantineSeconds != c.QuarantineSeconds || old.Policy.Mode != c.Policy.Mode || old.Policy.MinSeconds != c.Policy.MinSeconds || old.Policy.MaxSeconds != c.Policy.MaxSeconds
@@ -183,8 +173,31 @@ func (e *Engine) UpdateConfig(c Config) error {
 	}
 	e.Store.Event(0, "config_applied", configChanges(old, c), now)
 	if err := e.save(); err != nil {
-		e.publishLocked(err.Error())
+		e.Store.State = original
+		e.Store.rollbackConfigAudit(pending, auditOffset, auditCount)
+		e.publishLocked("")
 		return err
+	}
+	for id, r := range original.Records {
+		*r = *staged.Records[id]
+		staged.Records[id] = r
+	}
+	e.Config = c
+	e.planNewMembers = c.SyncMembership() && (e.planNewMembers || scopeChanged || !slices.Equal(old.Targets, c.Targets))
+	if !c.SyncMembership() {
+		e.replaceTargetsLocked(oldTargets, next)
+		e.groupSyncBlocked = false
+	} else if scopeChanged || !containsTargets(c.Targets, old.Targets) {
+		for _, target := range oldTargets {
+			e.invalidateTargetLocked(target.AccountID)
+		}
+		e.groupSyncBlocked = true
+		e.managedTargets, e.managedTargetsSet = oldTargets, true
+	}
+	if old.AutoPause != c.AutoPause || old.AutoRecover != c.AutoRecover {
+		for _, cancel := range e.controlCancels {
+			cancel()
+		}
 	}
 	e.publishLocked("")
 	return nil

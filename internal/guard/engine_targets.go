@@ -51,79 +51,18 @@ func (e *Engine) UpdateManagedTargets(targets []Target) error {
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
 	defer e.wakeScheduler()
-	return e.updateManagedTargetsLocked(next)
-}
-
-func (e *Engine) updateManagedTargetsLocked(next []Target) error {
 	if e.stopped.Load() {
 		return errors.New("监测已停止")
 	}
+	planNew := e.planNewMembers
+	e.planNewMembers = false
 	if e.managedTargetsSet && reflect.DeepEqual(e.managedTargets, next) {
 		return e.resumeGroupSyncLocked()
 	}
-	old := map[int64]Target{}
-	for _, t := range e.targetsLocked() {
-		old[t.AccountID] = t
-	}
-	current := map[int64]Target{}
-	for _, t := range next {
-		current[t.AccountID] = t
-	}
-	if e.targetGenerations == nil {
-		e.targetGenerations = map[int64]uint64{}
-	}
-	for id, t := range old {
-		if n, ok := current[id]; !ok || n != t {
-			e.invalidateTargetLocked(id)
-		}
-	}
-	for id := range current {
-		if _, ok := old[id]; !ok {
-			e.invalidateTargetLocked(id)
-		}
-	}
-	e.managedTargets = next
-	e.managedTargetsSet = true
-	now := time.Now().UTC()
-	changed := false
-	for _, target := range next {
-		id := target.AccountID
-		if target.Enabled && !old[id].Enabled && e.Store.State.Records[id] == nil {
-			e.Store.State.Records[id] = &Record{AccountID: id, Model: target.Model, Expected: target.Expected, Status: StatusPending}
-			e.Store.Event(id, "target_added", "账号已加入监测", now)
-			changed = true
-		}
-	}
-	for id, r := range e.Store.State.Records {
-		t, present := current[id]
-		if !present || !t.Enabled {
-			if r.Status != "archived" {
-				r.Status = "archived"
-				r.Reason = "账号已删除、移出配置分组或取消监测；历史和隔离证据保留"
-				r.RecoveryPasses = 0
-				e.Store.Event(id, "target_archived", r.Reason, now)
-				changed = true
-			}
-		} else if r.CooldownUntil.After(now) && !e.Config.Policy.DisableQuota {
-			r.NextAt = r.CooldownUntil
-			if r.Status == StatusArchived {
-				r.Status = StatusSkipped
-				r.Reason = "重新加入监测，等待冷却结束"
-				e.Store.Event(id, "target_rejoined", r.Reason, now)
-				changed = true
-			}
-		} else if r.Model != t.Model || r.Expected != t.Expected || r.Status == "archived" {
-			r.Status = "pending"
-			r.Category = ""
-			r.Streak = 0
-			r.Analysis = nil
-			r.Reason = "账号加入或模型变更，重新验证"
-			r.RecoveryPasses = 0
-			r.NextAt = now
-			e.Store.Event(id, "target_rejoined", r.Reason, now)
-			changed = true
-		}
-	}
+	old := e.targetsLocked()
+	changed := e.Store.reconcileTargets(old, next, e.Config, planNew)
+	// A confirmed removal must stay inactive even if the journal is unavailable.
+	e.replaceTargetsLocked(old, next)
 	if changed {
 		if err := e.save(); err != nil {
 			e.publishLocked(err.Error())
@@ -131,6 +70,89 @@ func (e *Engine) updateManagedTargetsLocked(next []Target) error {
 		}
 	}
 	return e.resumeGroupSyncLocked()
+}
+
+func targetIndex(targets []Target) map[int64]Target {
+	index := make(map[int64]Target, len(targets))
+	for _, target := range targets {
+		index[target.AccountID] = target
+	}
+	return index
+}
+
+func (e *Engine) replaceTargetsLocked(old, next []Target) {
+	previous, current := targetIndex(old), targetIndex(next)
+	for id, target := range previous {
+		if current[id] != target {
+			e.invalidateTargetLocked(id)
+			if cancel := e.activeCancels[id]; cancel != nil {
+				cancel()
+			}
+		}
+	}
+	for id := range current {
+		if _, ok := previous[id]; !ok {
+			e.invalidateTargetLocked(id)
+		}
+	}
+	e.managedTargets, e.managedTargetsSet = next, true
+}
+
+// Reset model-specific evidence without losing ownership, cooldown or the scheduled deadline.
+func (r *Record) changeModel(t Target) {
+	*r = Record{AccountID: t.AccountID, Model: t.Model, Expected: t.Expected, Status: StatusPending,
+		Reason: "模型已变更，等待下次检测", NextAt: r.NextAt,
+		QuotaObservedAt: r.QuotaObservedAt, AuthBlocked: r.AuthBlocked, AuthVersion: r.AuthVersion,
+		CooldownUntil: r.CooldownUntil, QuotaWindow: r.QuotaWindow,
+		Hold: r.Hold, Pending: r.Pending, PausedAt: r.PausedAt, PauseUpdatedAt: r.PauseUpdatedAt}
+}
+
+func (s *Store) reconcileTargets(old, next []Target, c Config, saved bool) bool {
+	previous, current := targetIndex(old), targetIndex(next)
+	now := time.Now().UTC()
+	first := now
+	if saved {
+		first = now.Add(time.Duration(normalInterval(c, 0)) * time.Second)
+	}
+	changed := false
+	for _, t := range next {
+		id := t.AccountID
+		if t.Enabled && !previous[id].Enabled && s.State.Records[id] == nil {
+			s.State.Records[id] = &Record{AccountID: id, Model: t.Model, Expected: t.Expected, Status: StatusPending, NextAt: first}
+			s.Event(id, "target_added", "账号已加入监测", now)
+			changed = true
+		}
+	}
+	for id, r := range s.State.Records {
+		t := current[id]
+		if !t.Enabled {
+			if r.Status != StatusArchived {
+				r.Status = StatusArchived
+				r.Reason = "账号已删除、移出配置分组或取消监测；历史和隔离证据保留"
+				r.RecoveryPasses = 0
+				s.Event(id, "target_archived", r.Reason, now)
+				changed = true
+			}
+			continue
+		}
+		rejoined := r.Status == StatusArchived
+		modelChanged := r.Model != t.Model || r.Expected != t.Expected
+		if modelChanged || rejoined {
+			r.changeModel(t)
+			if rejoined {
+				r.Reason = "重新加入监测，等待下次检测"
+				if !r.NextAt.After(now) {
+					r.NextAt = first
+				}
+			}
+			if r.CooldownUntil.After(now) && !c.Policy.DisableQuota {
+				r.NextAt, r.Status, r.Reason = r.CooldownUntil, StatusSkipped, "等待冷却结束"
+			}
+			s.Event(id, "target_rejoined", r.Reason, now)
+			changed = true
+		}
+	}
+	return changed
 }
 
 // DiscoverTargets keeps previously enrolled accounts eligible for recovery

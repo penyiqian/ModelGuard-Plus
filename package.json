@@ -1,6 +1,6 @@
 {
   "name": "modelguard",
-  "version": "0.5.2",
+  "version": "0.5.3-local.1",
   "private": true,
   "type": "module",
   "scripts": {
