@@ -1,6 +1,11 @@
 "use strict";
 function date(value){if(!value||value.startsWith("0001"))return "—";return new Date(value).toLocaleString("zh-CN",{hour12:false});}
 function render(s,syncTargets=false){
+  if (staleTargets && syncTargets) {
+    const reported = s.configured_targets ?? s.targets;
+    if (sameSelections(reported, staleTargets)) syncTargets = false;
+    else if (Array.isArray(reported)) staleTargets = null;
+  }
   if(syncTargets&&!dirty&&!busy&&Array.isArray(s.group_ids)){savedConfig.group_ids=[...s.group_ids];$("group_ids").value=s.group_ids.join(", ");}
   if (syncTargets && !dirty && !busy && s.auto_join !== undefined) {
     for (const key of ["auto_join", "auto_cleanup"]) {
@@ -114,9 +119,9 @@ function renderRecords(s) {
     const previous = records.get(id), target = targetsByID.get(id);
     if (!previous) {
       records.set(id, {account_id: id, status: "unverified"});
-    } else if (target && !previous.hold && !previous.pending &&
+    } else if (target &&
       ((previous.model && previous.model !== target.model) || (previous.expected && previous.expected !== target.expected))) {
-      records.set(id, {account_id: id, status: "unverified", next_at: previous.next_at, changedModel: target.model});
+      records.set(id, {account_id: id, status: "unverified", hold: previous.hold, pending: previous.pending, changedModel: target.model});
     }
   }
   const rows = Array.from(records.values()).sort((a, b) => a.account_id - b.account_id);
@@ -169,7 +174,7 @@ function renderRecords(s) {
       next = s.enabled ? "自动排队" : "手动检测";
     }
     if (record.changedModel) {
-      label = "待新模型检测";
+      label = record.hold ? "已暂停，待新模型复测" : "待新模型检测";
       reason = "检测设置已更新，等待验证 " + record.changedModel;
     }
     if (record.status === "skipped" && account?.schedulable && !record.hold) {

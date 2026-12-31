@@ -202,13 +202,13 @@ test('continuous scheduling shows a time window without a false completion perce
   dom.window.close();
 });
 
-test('Terra upgrade respects holds, custom mappings and API keys, then saves Astra', async () => {
+test('Astra upgrade includes holds, custom mappings and API keys', async () => {
   const terra = 'gpt-6.1-terra', astra = 'gpt-6.3-astra';
   const targets = [1,2,3,4].map(account_id => ({account_id, enabled:true, model: account_id === 3 ? 'custom' : terra, expected:terra}));
   const accounts = targets.map(({account_id:id}) => ({id, name:String(id), type:id === 4 ? 'apikey' : 'oauth', supported:true, status:'active'}));
   const models = [terra, astra].map(id => ({id, display_name:id}));
   const defaults = {previous_oauth_model: terra, oauth_model: astra, oauth_expected: astra};
-  const {dom,w,calls} = await setup({config:{targets}, state:{accounts, models, defaults}});
+  const {dom,w,calls} = await setup({config:{targets}, state:{accounts, models, defaults, configured_targets:targets}});
   try {
     const button = w.document.getElementById('upgradeTerra');
     assert.equal(button.hidden, false);
@@ -217,7 +217,11 @@ test('Terra upgrade respects holds, custom mappings and API keys, then saves Ast
     w.document.getElementById('save').click();
     await tick();
     const saved = calls.find(c => c.type === 'config.save').config.targets;
-    assert.deepEqual(Array.from(saved, t => [t.model,t.expected]), [[terra,terra],[astra,astra],['custom',terra],[terra,terra]]);
+    assert.deepEqual(Array.from(saved, t => [t.model,t.expected]), targets.map(() => [astra,astra]));
+    assert.equal(w.document.getElementById('saveState').textContent, '已保存');
+    for (const input of w.document.querySelectorAll('#targets [data-field="model"]')) {
+      assert.equal(input.value, astra);
+    }
   } finally {
     dom.window.close();
   }
@@ -232,6 +236,23 @@ test('a saved change of model hides the previous pass until the next sample', as
     const row = w.document.querySelector('#records tr[data-account-id="1"]');
     assert.equal(row.querySelector('.tag').textContent, '待新模型检测');
     assert.ok(!row.textContent.includes('terra'));
+  } finally {
+    dom.window.close();
+  }
+});
+
+test('save button reports host rejection beside the button and keeps the draft', async () => {
+  const {dom,w} = await setup({respond({m,response}) {
+    if (m.type === 'config.save') Object.assign(response, {ok:false, error:'写入失败'});
+  }});
+  try {
+    const save = w.document.getElementById('save');
+    w.document.getElementById('auto_cleanup').click();
+    save.click();
+    await tick();
+    assert.match(w.document.getElementById('saveState').textContent, /写入失败/);
+    assert.equal(save.disabled, false);
+    assert.equal(w.document.getElementById('auto_cleanup').checked, true);
   } finally {
     dom.window.close();
   }

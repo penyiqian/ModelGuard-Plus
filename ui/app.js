@@ -1,5 +1,6 @@
 "use strict";
 function markDirty(){
+  saveError = "";
   dirty=true;collectDrafts();
   for(const row of $("targets").querySelectorAll("tr[data-account-id]")){
     const enabled=row.querySelector('[data-field="enabled"]').checked;
@@ -61,15 +62,51 @@ async function saveConfig(){
   }
   const draft=readConfig(),current=await send("config.load"),config={...(current.config||{})};
   for(const key of [...bools,...strings,...nums,"targets","group_ids","excluded_ids"])if(JSON.stringify(draft[key])!==JSON.stringify(savedConfig[key]))config[key]=draft[key];
-  const r=await send("config.save",{config});fill(r.config||config);
+  const changedTargets = !sameSelections(config.targets || [], current.config?.targets || []);
+  await send("config.save", {config});
+  const saved = (await send("config.load")).config;
+  if (!saved || (changedTargets && !sameSelections(saved.targets || [], config.targets || []))) {
+    throw new Error("宿主未确认账号设置，草稿已保留，请重试");
+  }
+  if (changedTargets) staleTargets = savedConfig.targets || [];
+  fill(saved);
 }
-$("configForm").onsubmit=async e=>{
-  e.preventDefault();if(!$("configForm").reportValidity())return;if(busy)return;if((manualBusy||batchBusy)&&hardConfigChanged()){message("连接或状态目录正在使用，请先停止当前检测再保存；其他设置可立即保存");return;}busy=true;stateEpoch++;$("save").setAttribute("aria-busy","true");updateControls();
-  try{await saveConfig();message("配置已保存");}
-  catch(e){message(e.message,true);return;}
-  finally{busy=false;$("save").removeAttribute("aria-busy");updateControls();}
+async function saveSettings(e) {
+  e.preventDefault();
+  if (busy) return;
+  saveError = "";
+  const invalid = $("configForm").querySelector("input:invalid, select:invalid");
+  if (invalid) {
+    const label = invalid.getAttribute("aria-label") || invalid.labels?.[0]?.firstChild?.textContent || invalid.id;
+    saveError = label + "：" + invalid.validationMessage;
+    updateControls();
+    invalid.reportValidity();
+    return;
+  }
+  if ((manualBusy || batchBusy) && hardConfigChanged()) {
+    message("连接或状态目录正在使用，请先停止当前检测再保存；其他设置可立即保存");
+    return;
+  }
+  busy = true;
+  stateEpoch++;
+  $("save").setAttribute("aria-busy", "true");
+  updateControls();
+  try {
+    await saveConfig();
+    message("配置已保存");
+  } catch (error) {
+    saveError = "保存失败：" + error.message;
+    message(saveError, true);
+    return;
+  } finally {
+    busy = false;
+    $("save").removeAttribute("aria-busy");
+    updateControls();
+  }
   await refresh(true);
-};
+}
+$("save").onclick = saveSettings;
+$("configForm").onsubmit = saveSettings;
 $("runNow").onclick=async()=>{
   if(busy||manualBusy||!runtimeReady||lastStatus?.runtime_error)return;
   if(!$("configForm").reportValidity())return;
@@ -107,33 +144,27 @@ $("discard").onclick=()=>{fill(savedConfig);message("已撤销尚未保存的修
 $("startSetup").onclick=()=>$("runNow").click();
 function updateSelectedModels(upgrade) {
   collectDrafts();
-  const astra = defaults.oauth_model;
+  const astra = "gpt-6.3-astra";
   let changed = 0, locked = 0;
-  for (const account of accounts) {
-    const target = drafts.get(account.id);
-    if (!target?.enabled || !account.supported) continue;
-    if (upgrade && (account.type !== "oauth" || !usesTerra(target.model, target.expected))) continue;
+  for (const [id, target] of drafts) {
+    if (!target.enabled) continue;
+    const account = accountsByID.get(id);
+    if (!upgrade && !account?.supported) continue;
     const next = upgrade ? {model: astra, expected: astra} : recommendedTarget(account);
     if (!next.model || !next.expected || (target.model === next.model && target.expected === next.expected)) continue;
-    if (modelLocked(account.id)) {
+    if (!upgrade && modelLocked(id)) {
       locked++;
       continue;
     }
-    drafts.set(account.id, {...target, ...next});
+    drafts.set(id, {...target, ...next});
     changed++;
   }
-  let templateChanged = false, template = "";
-  if (upgrade && groupIDs().length && usesTerra($("group_model").value.trim(), $("group_expected").value.trim())) {
-    const blocked = lastStatus?.group_sync_error || lastStatus?.targets?.some(t =>
-      !configured.has(t.account_id) && modelLocked(t.account_id));
-    if (blocked) {
-      template = "分组同步异常或成员暂停待核对，已跳过模板。";
-    } else {
-      $("group_model").value = astra;
-      $("group_expected").value = astra;
-      templateChanged = true;
-      template = "已更新分组模板。";
-    }
+  const templateChanged = upgrade && groupIDs().length > 0 &&
+    ($("group_model").value !== astra || $("group_expected").value !== astra);
+  const template = templateChanged ? "已更新分组模板。" : "";
+  if (templateChanged) {
+    $("group_model").value = astra;
+    $("group_expected").value = astra;
   }
   if (changed || templateChanged) {
     $("targets").replaceChildren();

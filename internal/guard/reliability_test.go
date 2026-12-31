@@ -317,3 +317,22 @@ func TestSuspendAndTickHaveNoCheckThenStartWindow(t *testing.T) {
 		}
 	}
 }
+
+func TestModelChangeKeepsPauseAndRequiresFreshPasses(t *testing.T) {
+	e := parallelFixture(t, 1, 1)
+	admin := e.Admin.(*parallelAdmin)
+	a := admin.accounts[1]
+	a.Schedulable, a.UpdatedAt = false, "owned"
+	admin.accounts[1] = a
+	e.Store.State.Records[1] = &Record{AccountID: 1, Model: "old", Expected: "old", Hold: true, PauseUpdatedAt: "owned", RecoveryPasses: 1}
+	e.Evaluate = func(context.Context, Account, Target) (*fingerprint.Analysis, string, error) {
+		return &fingerprint.Analysis{Decision: "match", Used: 3}, "match", nil
+	}
+	if err := e.Tick(context.Background(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	r := e.Store.State.Records[1]
+	if r.Model != e.Config.Targets[0].Model || !r.Hold || r.PauseUpdatedAt != "owned" || r.RecoveryPasses != 1 {
+		t.Fatalf("unexpected state after first fresh pass: %+v", r)
+	}
+}

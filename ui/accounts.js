@@ -24,9 +24,6 @@ function inAccountList(id) {
 function currentTarget(target) {
   return target.enabled && inAccountList(target.account_id);
 }
-function usesTerra(model, expected) {
-  return !!defaults.previous_oauth_model && model === defaults.previous_oauth_model && expected === model;
-}
 function modelLocked(id) {
   const record = lastStatus?.state?.records?.[id];
   return !!(record?.hold || record?.pending);
@@ -197,6 +194,7 @@ function readConfig(){
 }
 function fill(c){
   if (!c.auto_join) automatic.clear();
+  saveError = "";
   savedConfig=JSON.parse(JSON.stringify(c));dirty=false;
   onboarding=!c.admin_key||(!(c.targets||[]).some(t=>t.enabled)&&!c.group_ids?.length&&!c.auto_join&&!c.auto_cleanup);
   for(const k of bools)$(k).checked=!!c[k];

@@ -202,13 +202,11 @@ func (e *Engine) tickTargets(ctx context.Context, now time.Time, selected []Targ
 			e.Store.State.Records[t.AccountID] = r
 		}
 		if r.Model != t.Model || r.Expected != t.Expected {
-			if r.Hold || r.Pending {
-				r.Status = "blocked"
-				r.Reason = "隔离期间不能更换检测模型；请先处理原隔离记录"
-				r.NextAt = now.Add(time.Hour)
-				return e.save()
+			// A new model needs fresh samples, but the pause belongs to the account.
+			*r = Record{
+				AccountID: t.AccountID, Model: t.Model, Expected: t.Expected, Status: "unverified",
+				Hold: r.Hold, Pending: r.Pending, PausedAt: r.PausedAt, PauseUpdatedAt: r.PauseUpdatedAt,
 			}
-			*r = Record{AccountID: t.AccountID, Model: t.Model, Expected: t.Expected, Status: "unverified"}
 		}
 		if !force && now.Before(r.NextAt) {
 			continue
