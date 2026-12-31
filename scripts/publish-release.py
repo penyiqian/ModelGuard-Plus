@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 from urllib.parse import quote
 import zipfile
 
@@ -124,6 +125,23 @@ def missing_assets(repository, release, assets):
     return missing
 
 
+def wait_for_release(repository, tag, expected_names=()):
+    # GitHub may briefly omit a new draft or recently uploaded assets.
+    for delay in (0, 1, 2, 4, 8, 16):
+        if delay:
+            time.sleep(delay)
+        release = get_release(repository, tag)
+        if release is None:
+            continue
+        if release.get("tag_name") != tag:
+            raise ValueError("GitHub returned a different release tag.")
+        names = {asset["name"] for asset in release.get("assets", [])
+                 if asset.get("state") == "uploaded"}
+        if names.issuperset(expected_names):
+            return release
+    raise ValueError(f"Timed out waiting for GitHub to show {tag} and its expected assets.")
+
+
 def publish(tag):
     version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
     if not VERSION_PATTERN.fullmatch(version) or tag != f"v{version}":
@@ -143,15 +161,15 @@ def publish(tag):
     if release is None:
         run("gh", "release", "create", tag, "--repo", repository, "--verify-tag", "--draft",
             "--generate-notes", "--title", f"ModelGuard v{version}")
-        release = get_release(repository, tag)
+        release = wait_for_release(repository, tag)
     if not release or release.get("tag_name") != tag:
         raise ValueError("Could not verify the release for the requested tag.")
     pending = missing_assets(repository, release, assets)
     for path in pending:
         run("gh", "release", "upload", tag, str(path), "--repo", repository)
         print(f"Uploaded asset: {path.name}")
-    release = get_release(repository, tag)
-    if not release or missing_assets(repository, release, assets):
+    release = wait_for_release(repository, tag, assets)
+    if missing_assets(repository, release, assets):
         raise ValueError("Release upload is incomplete; the draft has not been published.")
     if release.get("draft"):
         run("gh", "release", "edit", tag, "--repo", repository, "--draft=false")
