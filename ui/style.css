@@ -252,7 +252,7 @@ html[data-theme=dark]{
 #stopNow{font-size:12px}
 @media(max-width:600px){#stopNow{order:3;grid-column:1/-1}}
 
-.jump,.pager,.backup-actions,.axis,.metric-line{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.jump,.pager,.axis,.metric-line{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .jump{gap:4px;border-bottom:1px solid var(--line);margin:0 0 16px;padding-bottom:8px}
 .jump button{background:transparent;color:var(--muted);font-size:13px;padding:6px 10px}
 .jump button:hover{background:var(--accent-soft);color:var(--accent)}
@@ -266,19 +266,18 @@ html[data-theme=dark]{
 .bar span{background:#e9a04b}.bar span:last-child{background:#29a67a}
 .axis{justify-content:space-between;font-size:11px}
 .boards{display:grid;grid-template-columns:1fr 1fr;gap:20px 32px;margin:20px 0}
-.boards article,#costCard{min-width:0;border-top:1px solid var(--line);padding-top:14px}
+.boards article,#costCard,#quotaCard{min-width:0;border-top:1px solid var(--line);padding-top:14px}
 .boards article>div,.log-list{max-height:160px;overflow:auto}
 #overview h3{font-size:13px;font-weight:600;margin:0 0 8px}
 .stat-line{display:grid;grid-template-columns:minmax(80px,1.4fr) 1fr auto;gap:10px;align-items:center;font-size:12px;line-height:2.2;font-variant-numeric:tabular-nums}
 .stat-line span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .stat-line span:last-child{color:var(--muted)}
 progress{width:100%;height:8px;accent-color:var(--accent);display:block;margin:8px 0}
-#costCard{font-size:13px;padding-bottom:12px}
+#costCard,#quotaCard{font-size:13px;padding-bottom:12px}
 .log-list{max-height:300px;color:var(--muted);font-size:12px;line-height:1.7;overflow-wrap:anywhere}
 .log-list>div{border-bottom:1px solid var(--line);padding:8px 0}
 .pager{justify-content:flex-end;font-size:12px;gap:6px;margin-top:8px}
 button.single-check{padding:4px 0;min-height:32px}
 .monitor-toolbar{flex-wrap:wrap}
 #causeFilter{width:auto;max-width:100%}
-.backup-actions label{max-width:100%}
 @media(max-width:720px){.boards{grid-template-columns:1fr;gap:12px}#overview{padding:16px}.axis{gap:4px}.jump button{padding:5px 7px}.pager{gap:0}.jump{gap:0}.stat-line{gap:6px;font-size:11px}}

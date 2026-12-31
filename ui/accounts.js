@@ -59,7 +59,7 @@ function renderAccounts() {
   collectDrafts();
   const listed = new Map(accountsByID);
   const removed = new Set(lastStatus?.cleaned_ids || []);
-  const source = importDraft ? drafts : new Map([...configured, ...drafts]);
+  const source = new Map([...configured, ...drafts]);
   for (const [id, target] of source) {
     if (removed.has(id) && savedConfig.auto_cleanup && !listed.has(id)) continue;
     const record = lastStatus?.state?.records?.[id];
@@ -70,8 +70,7 @@ function renderAccounts() {
   const rows = [];
   for (const account of listed.values()) {
     const recommendation = recommendedTarget(account);
-    const autoTargets = importDraft?.automatic ?? automatic;
-    const target = drafts.get(account.id) || autoTargets.get(account.id) || {account_id: account.id, enabled: false, ...recommendation};
+    const target = drafts.get(account.id) || automatic.get(account.id) || {account_id: account.id, enabled: false, ...recommendation};
     const usable = !!account.supported && !(account.type === "apikey" && lastStatus?.api_bridge_ready === false);
     let row = accountRows.get(account.id);
     if (!row) {
@@ -131,7 +130,7 @@ function renderAccounts() {
     setText(p.title, account.name || `账号 #${account.id}`);
     setText(p.id, `#${account.id} · ${account.type === "oauth" ? "OAuth" : account.type === "apikey" ? "API Key" : account.type || "账号不可见"}`);
     const bridgeMissing = account.type === "apikey" && lastStatus?.api_bridge_ready === false;
-    setText(p.status, autoTargets.has(account.id) && !bridgeMissing ? "自动加入" : bridgeMissing ? "本机桥接未就绪" : account.missing ? "当前密钥不可见" : !account.supported ? "暂不支持" : account.status !== "active" ? account.status : account.schedulable ? "可调度" : "已暂停");
+    setText(p.status, automatic.has(account.id) && !bridgeMissing ? "自动加入" : bridgeMissing ? "本机桥接未就绪" : account.missing ? "当前密钥不可见" : !account.supported ? "暂不支持" : account.status !== "active" ? account.status : account.schedulable ? "可调度" : "已暂停");
     setText(p.label, target.model === recommendation.model && target.expected === recommendation.expected ? "按推荐设置" : "自定义模型");
     setText(p.caption, target.model);
     if (p.model.value !== (target.model || "")) p.model.value = target.model || "";
@@ -179,12 +178,8 @@ function readConfig(){
   if (savedConfig.providers || Object.keys(providerDraft).length) c.providers={...providerDraft};
   c.policy=readPolicy() ?? (savedConfig.policy ? {} : undefined);
   if(savedConfig.manual_request_id)c.manual_request_id=savedConfig.manual_request_id;
-  if (importDraft) {
-    c.targets=Array.from(drafts.values()).filter(t=>t.enabled||importDraft.explicit.has(t.account_id));
-  } else {
-    c.targets=Array.from(drafts.values()).filter(t=>t.enabled||(configured.has(t.account_id)&&(accountsByID.has(t.account_id)||lastStatus?.accounts_error||lastStatus?.accounts_loading))||lastStatus?.state?.records?.[t.account_id]?.hold||lastStatus?.state?.records?.[t.account_id]?.pending);
-  }
-  if (c.auto_cleanup && !importDraft) {
+  c.targets=Array.from(drafts.values()).filter(t=>t.enabled||(configured.has(t.account_id)&&(accountsByID.has(t.account_id)||lastStatus?.accounts_error||lastStatus?.accounts_loading))||lastStatus?.state?.records?.[t.account_id]?.hold||lastStatus?.state?.records?.[t.account_id]?.pending);
+  if (c.auto_cleanup) {
     // An unchecked but temporarily invisible override still belongs to the host.
     for (const target of configured.values()) {
       if (!accountsByID.has(target.account_id) && !c.targets.some(t => t.account_id === target.account_id)) {
@@ -193,29 +188,27 @@ function readConfig(){
     }
   }
   if (c.auto_join) {
-    const excluded = new Set(importDraft ? importDraft.excluded : savedConfig.excluded_ids);
-    const autoTargets = importDraft?.automatic ?? automatic;
-    if (!importDraft && !savedConfig.auto_join && !c.group_ids.length) {
+    const excluded = new Set(savedConfig.excluded_ids);
+    if (!savedConfig.auto_join && !c.group_ids.length) {
       for (const a of accounts) if (!drafts.get(a.id)?.enabled) excluded.add(a.id);
     }
     for (const t of drafts.values()) {
       if (t.enabled) excluded.delete(t.account_id);
-      else if (autoTargets.has(t.account_id)) excluded.add(t.account_id);
+      else if (automatic.has(t.account_id)) excluded.add(t.account_id);
     }
     c.excluded_ids = [...excluded];
     c.targets = c.targets.filter(t => {
-      const auto = autoTargets.get(t.account_id);
+      const auto = automatic.get(t.account_id);
       return !auto || (t.enabled && (t.model !== auto.model || t.expected !== auto.expected));
     });
   } else if (savedConfig.auto_join) {
     c.excluded_ids = [];
   }
-  if (!importDraft && c.auto_cleanup && savedConfig.auto_cleanup && !lastStatus?.accounts_error && !lastStatus?.accounts_loading && !hardConfigChanged()) {
+  if (c.auto_cleanup && savedConfig.auto_cleanup && !lastStatus?.accounts_error && !lastStatus?.accounts_loading && !hardConfigChanged()) {
     const removed = new Set(lastStatus?.cleaned_ids || []);
     c.targets = c.targets.filter(t => !removed.has(t.account_id));
     if (c.providers) for (const id of removed) delete c.providers[id];
   }
-  if(importDraft&&!c.auto_join)c.excluded_ids=[...importDraft.excluded];
   return c;
 }
 function fillSettings(c){
@@ -233,7 +226,6 @@ function fillSettings(c){
   renderAccounts();
 }
 function fill(c){
-  importDraft=null;
   if (!c.auto_join) automatic.clear();
   savedConfig=JSON.parse(JSON.stringify(c));dirty=false;
   onboarding=!c.admin_key||(!(c.targets||[]).some(t=>t.enabled)&&!c.group_ids?.length&&!c.auto_join&&!c.auto_cleanup);

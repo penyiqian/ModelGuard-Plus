@@ -104,6 +104,14 @@ func (e *Engine) updateManagedTargetsLocked(next []Target) error {
 				e.Store.Event(id, "target_archived", r.Reason, now)
 				changed = true
 			}
+		} else if r.CooldownUntil.After(now) && !e.Config.Policy.DisableQuota {
+			r.NextAt = r.CooldownUntil
+			if r.Status == StatusArchived {
+				r.Status = StatusSkipped
+				r.Reason = "重新加入监测，等待冷却结束"
+				e.Store.Event(id, "target_rejoined", r.Reason, now)
+				changed = true
+			}
 		} else if r.Model != t.Model || r.Expected != t.Expected || r.Status == "archived" {
 			r.Status = "pending"
 			r.Category = ""

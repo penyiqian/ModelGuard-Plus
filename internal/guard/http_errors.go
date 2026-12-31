@@ -25,9 +25,13 @@ type UpstreamHTTPError struct {
 	StatusCode int
 	RetryAfter time.Duration
 	Code, Type string
+	quota      quotaLimit
 }
 
 func (e *UpstreamHTTPError) Error() string {
+	if e.StatusCode == http.StatusOK && e.quota.window != "" {
+		return e.quota.label()
+	}
 	s := fmt.Sprintf("上游 HTTP %d", e.StatusCode)
 	if e.Code != "" {
 		s += " · " + e.Code
@@ -41,23 +45,19 @@ func (e *UpstreamHTTPError) Error() string {
 // ParseRetryAfter supports both delta-seconds and an HTTP date. Overflow and
 // negative values are ignored; callers must not retry before a positive value.
 func ParseRetryAfter(raw string, now time.Time) time.Duration {
+	return retryAfter(raw, now, 24*time.Hour)
+}
+
+func retryAfter(raw string, now time.Time, limit time.Duration) time.Duration {
 	raw = strings.TrimSpace(raw)
 	if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
 		if n <= 0 {
 			return 0
 		}
-		// A long server cooldown ends the round; it is not shortened into a retry.
-		if n > 86400 {
-			n = 86400
-		}
-		return time.Duration(n) * time.Second
+		return time.Duration(min(n, int64(limit/time.Second))) * time.Second
 	}
 	if at, err := http.ParseTime(raw); err == nil && at.After(now) {
-		d := at.Sub(now)
-		if d > 24*time.Hour {
-			return 24 * time.Hour
-		}
-		return d
+		return min(at.Sub(now), limit)
 	}
 	return 0
 }
@@ -72,7 +72,7 @@ func safeErrorToken(raw string) string {
 		"unsupported_value", "unsupported_parameter", "missing_required_parameter",
 		"invalid_value", "invalid_parameter", "invalid_parameter_error",
 		"context_length_exceeded", "rate_limit_exceeded", "rate_limit_error",
-		"insufficient_quota", "quota_exceeded", "billing_hard_limit_reached",
+		"usage_limit_reached", "insufficient_quota", "quota_exceeded", "billing_hard_limit_reached",
 		"billing_not_active", "account_deactivated", "access_terminated",
 		"organization_deactivated", "server_error", "internal_server_error",
 		"overloaded_error", "temporarily_unavailable", "service_unavailable",
@@ -84,18 +84,57 @@ func safeErrorToken(raw string) string {
 	}
 }
 
+type upstreamProblem struct {
+	Code     string `json:"code"`
+	Type     string `json:"type"`
+	ResetsAt any    `json:"resets_at"`
+	ResetsIn any    `json:"resets_in_seconds"`
+}
+
+func (problem upstreamProblem) failure(status int, headers http.Header) *UpstreamHTTPError {
+	now := time.Now().UTC()
+	e := &UpstreamHTTPError{StatusCode: status, RetryAfter: retryAfter(headers.Get("Retry-After"), now, 8*24*time.Hour), Code: safeErrorToken(problem.Code), Type: safeErrorToken(problem.Type)}
+	if status == 429 || status == http.StatusOK {
+		e.quota = headerQuota(headers, now)
+	}
+	for _, code := range []string{e.Code, e.Type} {
+		switch code {
+		case "usage_limit_reached", "insufficient_quota", "quota_exceeded", "billing_hard_limit_reached":
+			if e.quota.window == "" {
+				e.quota.window = "quota"
+			}
+		}
+	}
+	if status == 402 && e.quota.window == "" {
+		e.quota.window = "quota"
+	}
+	if status == 429 || e.quota.window != "" {
+		reset := quotaTime(problem.ResetsAt)
+		if !reset.After(now) || reset.Sub(now) > 8*24*time.Hour {
+			reset = resetAfter(now, problem.ResetsIn)
+		}
+		if reset.After(now) {
+			e.RetryAfter = max(e.RetryAfter, reset.Sub(now))
+		}
+		if e.quota.window != "" && e.RetryAfter > 0 && now.Add(e.RetryAfter).After(e.quota.reset) {
+			e.quota.reset = now.Add(e.RetryAfter)
+		}
+	}
+	return e
+}
+
 func upstreamResponseError(res *http.Response) error {
 	var body struct {
-		Error struct {
-			Code string `json:"code"`
-			Type string `json:"type"`
-		} `json:"error"`
+		Error upstreamProblem `json:"error"`
 	}
 	_ = json.NewDecoder(io.LimitReader(res.Body, 8192)).Decode(&body)
-	e := &UpstreamHTTPError{StatusCode: res.StatusCode, RetryAfter: ParseRetryAfter(res.Header.Get("Retry-After"), time.Now()), Code: safeErrorToken(body.Error.Code), Type: safeErrorToken(body.Error.Type)}
+	e := body.Error.failure(res.StatusCode, res.Header)
+	if e.quota.window != "" {
+		return e
+	}
 	code := e.StatusCode
 	if code >= 300 && code < 500 && code != 408 && code != 409 && code != 425 && code != 429 {
-		return configurationError(e.Error())
+		return &ProbeConfigurationError{Message: e.Error(), StatusCode: code}
 	}
 	return e
 }

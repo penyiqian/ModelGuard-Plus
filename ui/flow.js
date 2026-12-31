@@ -51,9 +51,9 @@ function updateFlow(){
   $("startSetup").disabled=busy||manualBusy||batchBusy||!runtimeReady||(!count&&!groupMode)||!connected||!!blocked;
   $("startSetup").title=blocked||(!connected?"先保存连接并验证管理端":"保存账号后开始首次检测");
   $("reviewSelection").hidden=!onboarding;
-  $("reviewSummary").textContent=groupMode?`按分组同步，当前 ${count} 个活动目标；新成员${$("group_model").value.trim()&&$("group_expected").value.trim()?"使用指定模板":"先等待配置"}。管理账号即使被外部暂停，也在两轮有效通过后按自动恢复开关处理；删除或移出分组不会恢复。`:count?`本次监测 ${count} 个账号，每轮至少 ${count*3} 次采样请求。${$("enabled").checked?"开启后后台定时巡检。":"定时巡检关闭，仅在点击检测时运行。"} ${$("auto_pause").checked?"确认指纹不符后自动暂停新调度。":"不新增自动暂停。"}${$("auto_recover").checked?"管理中的暂停账号会继续自动复核，连续两轮有效通过后恢复。":"已有暂停不会自动放行。"}`:"先选择账号，再确认是否开启自动处理。";
+  $("reviewSummary").textContent=groupMode?`按分组同步，当前 ${count} 个活动目标；新成员${$("group_model").value.trim()&&$("group_expected").value.trim()?"使用指定模板":"先等待配置"}。管理账号即使被外部暂停，也在两轮有效通过后按自动恢复开关处理；删除或移出分组不会恢复。`:count?`本次监测 ${count} 个账号，全部采样一轮预计 ${count*3} 次采样请求。${$("enabled").checked?"开启后后台定时巡检。":"定时巡检关闭，仅在点击检测时运行。"} ${$("auto_pause").checked?"确认指纹不符后自动暂停新调度。":"不新增自动暂停。"}${$("auto_recover").checked?"管理中的暂停账号会继续自动复核，连续两轮有效通过后恢复。":"已有暂停不会自动放行。"}`:"先选择账号，再确认是否开启自动处理。";
   const mode = $("mode").value ? $("mode").selectedOptions[0].textContent + " · " : "";
-  $("timingSummary").textContent=mode+`失败后 ${duration($("retry_seconds").value)}重试 · 暂停后每 ${duration($("quarantine_seconds").value)}复测${Number($("recovery_spacing_seconds").value)>0?" · 恢复两轮至少间隔 "+duration($("recovery_spacing_seconds").value):""}`;
+  $("timingSummary").textContent=mode+`普通失败后 ${duration($("retry_seconds").value)}重试 · 暂停后每 ${duration($("quarantine_seconds").value)}复测${Number($("recovery_spacing_seconds").value)>0?" · 恢复两轮至少间隔 "+duration($("recovery_spacing_seconds").value):""}`;
   const adaptive = !!$("mode").value;
   $("intervalPreset").disabled = adaptive;
   $("normal_seconds").disabled = adaptive;

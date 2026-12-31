@@ -81,13 +81,13 @@ func TestHTTPStatusRetryPolicyAndBudget(t *testing.T) {
 			spent := 0
 			a, _, err := Evaluate(context.Background(), Account{Type: "apikey", Credentials: map[string]any{"base_url": server.URL, "api_key": "test"}}, Target{Model: "test", Expected: "gpt-6.1-terra"}, DefaultConfig(), p, d, func(bool) error { spent++; return nil })
 			want := 3
-			if code < 429 {
+			if code <= 429 {
 				want = 1
 			}
 			if requests != want || spent != want {
 				t.Fatalf("requests=%d spent=%d want=%d", requests, spent, want)
 			}
-			if want == 1 {
+			if code < 429 {
 				var config *ProbeConfigurationError
 				if !errors.As(err, &config) || !strings.Contains(err.Error(), "model_not_found") {
 					t.Fatalf("bad permanent error: %v", err)
@@ -98,12 +98,8 @@ func TestHTTPStatusRetryPolicyAndBudget(t *testing.T) {
 			if err != nil && strings.Contains(err.Error(), "PRIVATE") {
 				t.Fatal("unsafe upstream body exposed")
 			}
-			if code == 429 {
-				for _, delay := range p.delays {
-					if delay < 30*time.Second {
-						t.Fatal("Retry-After ignored")
-					}
-				}
+			if code == 429 && len(p.delays) != 0 {
+				t.Fatal("429 retried inside the same round")
 			}
 		})
 	}

@@ -15,19 +15,20 @@ import (
 )
 
 type Account struct {
-	OutboundProxy string         `json:"-"`
-	ID            int64          `json:"id"`
-	Name          string         `json:"name"`
-	Platform      string         `json:"platform"`
-	Type          string         `json:"type"`
-	Status        string         `json:"status"`
-	Schedulable   bool           `json:"schedulable"`
-	UpdatedAt     string         `json:"updated_at"`
-	ExpiresAt     *time.Time     `json:"expires_at"`
-	ParentID      *int64         `json:"parent_account_id"`
-	ProxyID       *int64         `json:"proxy_id"`
-	Credentials   map[string]any `json:"credentials"`
-	Extra         map[string]any `json:"extra"`
+	RateLimitResetAt *time.Time     `json:"rate_limit_reset_at"`
+	OutboundProxy    string         `json:"-"`
+	ID               int64          `json:"id"`
+	Name             string         `json:"name"`
+	Platform         string         `json:"platform"`
+	Type             string         `json:"type"`
+	Status           string         `json:"status"`
+	Schedulable      bool           `json:"schedulable"`
+	UpdatedAt        string         `json:"updated_at"`
+	ExpiresAt        *time.Time     `json:"expires_at"`
+	ParentID         *int64         `json:"parent_account_id"`
+	ProxyID          *int64         `json:"proxy_id"`
+	Credentials      map[string]any `json:"credentials"`
+	Extra            map[string]any `json:"extra"`
 }
 type Admin interface {
 	Account(context.Context, int64) (Account, error)

@@ -54,3 +54,14 @@ func TestEnrichScopedAccountMetadata(t *testing.T) {
 		t.Fatal("unavailable host accepted")
 	}
 }
+
+func TestQuotaEnrichmentWithPartialUsage(t *testing.T) {
+	info := &v1.AccountInfo{Id: 1, Platform: "openai", AccountType: "oauth", Status: "active", MetadataJson: []byte(`{"ID":1,"Schedulable":true,"UpdatedAt":"2026-12-31T00:00:00Z","Extra":{"codex_5h_used_percent":100,"codex_5h_reset_at":"2026-12-31T03:00:00Z","codex_7d_used_percent":40,"unrelated":"private"}}`)}
+	a := guard.Account{ID: 1, Platform: "openai", Type: "oauth", Status: "active", Schedulable: true, Extra: map[string]any{"codex_7d_used_percent": 45.}}
+	if err := applyAccountMetadata(info, &a); err != nil {
+		t.Fatal(err)
+	}
+	if a.Extra["codex_5h_used_percent"] != 100. || a.Extra["codex_5h_reset_at"] == nil || a.Extra["codex_7d_used_percent"] != 45. || a.Extra["unrelated"] != nil {
+		t.Fatal("incorrect merge of scoped quota metadata")
+	}
+}

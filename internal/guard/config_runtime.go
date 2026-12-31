@@ -47,6 +47,14 @@ func configChanges(old, next Config) string {
 	change("每日 Token 上限", old.Policy.DailyTokens, next.Policy.DailyTokens)
 	change("每月预估费用上限", old.Policy.MonthlyLimit, next.Policy.MonthlyLimit)
 	change("请求估价", old.Policy.RequestPrice, next.Policy.RequestPrice)
+	change("额度保护", switches[!old.Policy.DisableQuota], switches[!next.Policy.DisableQuota])
+	change("使用额度重置时间", switches[!old.Policy.IgnoreQuotaReset], switches[!next.Policy.IgnoreQuotaReset])
+	change("重置缓冲分钟", orDefault(old.Policy.BufferMinutes, 5), orDefault(next.Policy.BufferMinutes, 5))
+	change("兜底冷却小时", orDefault(old.Policy.FallbackHours, 5), orDefault(next.Policy.FallbackHours, 5))
+	change("限流初始分钟", orDefault(old.Policy.LimitMinutes, 15), orDefault(next.Policy.LimitMinutes, 15))
+	change("批量跳过冷却", switches[!old.Policy.AllowBulkRetry], switches[!next.Policy.AllowBulkRetry])
+	change("允许强制检测", switches[!old.Policy.DisableForce], switches[!next.Policy.DisableForce])
+	change("重启保留冷却", switches[!old.Policy.ForgetCooldown], switches[!next.Policy.ForgetCooldown])
 	change("自动检查更新", switches[!old.Policy.DisableUpdates], switches[!next.Policy.DisableUpdates])
 	modes := map[string]string{"": "固定", "smart": "智能", "saving": "节省"}
 	change("巡检模式", modes[old.Policy.Mode], modes[next.Policy.Mode])
@@ -138,6 +146,13 @@ func (e *Engine) UpdateConfig(c Config) error {
 	now := time.Now().UTC()
 	reschedule := old.NormalSeconds != c.NormalSeconds || old.RetrySeconds != c.RetrySeconds || old.RecoverySpacingSeconds != c.RecoverySpacingSeconds || old.QuarantineSeconds != c.QuarantineSeconds || old.Policy.Mode != c.Policy.Mode || old.Policy.MinSeconds != c.Policy.MinSeconds || old.Policy.MaxSeconds != c.Policy.MaxSeconds
 	for id, r := range e.Store.State.Records {
+		if r.CooldownUntil.After(now) {
+			if !c.Policy.DisableQuota {
+				r.NextAt = r.CooldownUntil
+				continue
+			}
+			r.CooldownUntil, r.QuotaWindow, r.NextAt = time.Time{}, "", now
+		}
 		if r.Category == "预算不足" && (old.DailyRequests != c.DailyRequests || old.Policy != c.Policy) {
 			r.NextAt = now
 			continue

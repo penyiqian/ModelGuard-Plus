@@ -23,6 +23,7 @@ type Target struct {
 const MaxTargets = 500
 
 type Config struct {
+	ForceCheck  bool             `json:"force_check,omitempty"`
 	Providers   map[int64]string `json:"providers,omitempty"`
 	ManualIDs   []int64          `json:"manual_ids,omitempty"`
 	Policy      Policy           `json:"policy,omitzero"`
@@ -119,6 +120,9 @@ func ParseConfig(raw []byte, detector *fingerprint.Detector) (Config, error) {
 	}
 	if err := c.Policy.validate(); err != nil {
 		return c, err
+	}
+	if c.ForceCheck && (len(c.ManualIDs) != 1 || c.ManualRequestID == "" || c.StopRequestID != "") {
+		return c, errors.New("强制检测仅适用于单个账号")
 	}
 	if c.ManualIDs != nil && (len(c.ManualIDs) == 0 || len(c.ManualIDs) > MaxTargets) {
 		return c, errors.New("指定检测账号数量无效")

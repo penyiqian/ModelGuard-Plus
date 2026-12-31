@@ -7,26 +7,32 @@ import (
 )
 
 type Record struct {
-	Streak         int                   `json:"streak,omitempty"`
-	Category       string                `json:"category,omitempty"`
-	Latency        int64                 `json:"latency_ms,omitempty"`
-	AccountID      int64                 `json:"account_id"`
-	Model          string                `json:"model"`
-	Expected       string                `json:"expected"`
-	Status         Status                `json:"status"`
-	Reason         string                `json:"reason"`
-	Failures       int                   `json:"failures"`
-	Unavailable    int                   `json:"unavailable"`
-	Inconclusive   int                   `json:"inconclusive"`
-	RecoveryPasses int                   `json:"recovery_passes"`
-	RecoveryAt     time.Time             `json:"recovery_at,omitempty"`
-	Hold           bool                  `json:"hold"`
-	Pending        bool                  `json:"pending"`
-	CheckedAt      time.Time             `json:"checked_at"`
-	NextAt         time.Time             `json:"next_at"`
-	PausedAt       time.Time             `json:"paused_at"`
-	PauseUpdatedAt string                `json:"pause_updated_at,omitempty"`
-	Analysis       *fingerprint.Analysis `json:"analysis,omitempty"`
+	QuotaObservedAt time.Time             `json:"quota_observed_at,omitzero"`
+	CooldownUntil   time.Time             `json:"cooldown_until,omitzero"`
+	QuotaWindow     string                `json:"quota_window,omitempty"`
+	AuthBlocked     bool                  `json:"auth_blocked,omitempty"`
+	AuthVersion     string                `json:"auth_version,omitempty"`
+	RetryStep       int                   `json:"retry_step,omitempty"`
+	Streak          int                   `json:"streak,omitempty"`
+	Category        string                `json:"category,omitempty"`
+	Latency         int64                 `json:"latency_ms,omitempty"`
+	AccountID       int64                 `json:"account_id"`
+	Model           string                `json:"model"`
+	Expected        string                `json:"expected"`
+	Status          Status                `json:"status"`
+	Reason          string                `json:"reason"`
+	Failures        int                   `json:"failures"`
+	Unavailable     int                   `json:"unavailable"`
+	Inconclusive    int                   `json:"inconclusive"`
+	RecoveryPasses  int                   `json:"recovery_passes"`
+	RecoveryAt      time.Time             `json:"recovery_at,omitempty"`
+	Hold            bool                  `json:"hold"`
+	Pending         bool                  `json:"pending"`
+	CheckedAt       time.Time             `json:"checked_at"`
+	NextAt          time.Time             `json:"next_at"`
+	PausedAt        time.Time             `json:"paused_at"`
+	PauseUpdatedAt  string                `json:"pause_updated_at,omitempty"`
+	Analysis        *fingerprint.Analysis `json:"analysis,omitempty"`
 }
 type Event struct {
 	At        time.Time `json:"at"`
@@ -35,6 +41,7 @@ type Event struct {
 	Reason    string    `json:"reason"`
 }
 type ManualRun struct {
+	ForceAccount int64     `json:"force_account,omitempty"`
 	CurrentIDs   []int64   `json:"current_ids"`
 	Passed       int       `json:"passed"`
 	Mismatches   int       `json:"mismatches"`

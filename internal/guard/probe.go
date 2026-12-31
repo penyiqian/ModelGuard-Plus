@@ -14,7 +14,10 @@ import (
 	"time"
 )
 
-type ProbeConfigurationError struct{ Message string }
+type ProbeConfigurationError struct {
+	Message    string
+	StatusCode int
+}
 
 func (e *ProbeConfigurationError) Error() string { return e.Message }
 func configurationError(message string) error    { return &ProbeConfigurationError{Message: message} }
@@ -171,7 +174,12 @@ func (p *preparedRequest) Sample(ctx context.Context, progress func(SampleProgre
 	if progress != nil {
 		progress(SampleProgress{Phase: "receiving"})
 	}
-	answer, err := readResponsesProgress(res.Body, progress)
+	if q := headerQuota(res.Header, time.Now().UTC()); q.window != "" {
+		// Even HTTP 200 can report an exhausted window. Avoid sending another
+		// sample or using a partial round to change scheduling permissions.
+		return "", (upstreamProblem{}).failure(http.StatusOK, res.Header)
+	}
+	answer, err := readResponseStream(res.Body, progress, res.Header)
 	if err != nil && ctx.Err() != nil {
 		return "", errors.New("采样超时，未收到完整 response.completed")
 	}
@@ -182,6 +190,10 @@ func (p *preparedRequest) Sample(ctx context.Context, progress func(SampleProgre
 // sample is never proof of mismatch. Only output_text is scored, not reasoning.
 func ReadResponses(body io.Reader) (string, error) { return readResponsesProgress(body, nil) }
 func readResponsesProgress(body io.Reader, progress func(SampleProgress)) (string, error) {
+	return readResponseStream(body, progress, nil)
+}
+
+func readResponseStream(body io.Reader, progress func(SampleProgress), headers http.Header) (string, error) {
 	scan := bufio.NewScanner(io.LimitReader(body, 4<<20))
 	scan.Buffer(make([]byte, 8192), 1<<20)
 	var result strings.Builder
@@ -265,6 +277,21 @@ func readResponsesProgress(body io.Reader, progress func(SampleProgress)) (strin
 			}
 			return true, nil
 		case "response.failed", "response.incomplete", "error":
+			var event struct {
+				upstreamProblem
+				Error    upstreamProblem `json:"error"`
+				Response struct {
+					Error upstreamProblem `json:"error"`
+				} `json:"response"`
+			}
+			// Some providers send a string error alongside a structured code.
+			_ = json.Unmarshal([]byte(raw), &event)
+			for _, problem := range []upstreamProblem{event.Response.Error, event.Error, event.upstreamProblem} {
+				failure := problem.failure(429, headers)
+				if failure.quota.window != "" || failure.Code == "rate_limit_error" || failure.Code == "rate_limit_exceeded" || failure.Type == "rate_limit_error" {
+					return false, failure
+				}
+			}
 			return false, errors.New("上游响应未完整完成")
 		}
 		return false, nil
@@ -353,6 +380,10 @@ func Evaluate(ctx context.Context, account Account, t Target, c Config, probe Pr
 			cancel()
 			if ctx.Err() != nil {
 				return nil, "", ctx.Err()
+			}
+			var upstream *UpstreamHTTPError
+			if errors.As(err, &upstream) && (upstream.quota.window != "" || upstream.StatusCode == 429) {
+				return unavailable(upstream.Error())
 			}
 			var configErr *ProbeConfigurationError
 			if errors.As(err, &configErr) {

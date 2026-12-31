@@ -239,6 +239,7 @@ func sameRuntimeAuthority(a, b guard.Config) bool {
 }
 func withoutActions(c guard.Config) guard.Config {
 	c.ManualIDs = nil
+	c.ForceCheck = false
 	c.ManualRequestID, c.StopRequestID = "", ""
 	return c
 }
@@ -266,7 +267,7 @@ func (p *Plugin) ApplyConfig(ctx context.Context, r *v1.ApplyConfigRequest) (*v1
 	old, oldPending, oldStop := p.config, p.pendingManual, p.pendingStop
 	engine, cancel, done := p.engine, p.cancel, p.done
 	p.mu.RUnlock()
-	if oldPending != "" && oldPending == c.ManualRequestID && !slices.Equal(old.ManualIDs, c.ManualIDs) {
+	if oldPending != "" && oldPending == c.ManualRequestID && (!slices.Equal(old.ManualIDs, c.ManualIDs) || old.ForceCheck != c.ForceCheck) {
 		return &v1.ApplyConfigResponse{Message: "检测范围已变更，请重新发起检测"}, nil
 	}
 	if done != nil && reflect.DeepEqual(old, c) {
@@ -368,6 +369,12 @@ func (p *Plugin) start(c guard.Config) (*guard.Engine, error) {
 				}
 				if full.Status != a.Status || full.Schedulable != a.Schedulable {
 					return errors.New("API 账号状态已变化，请重试")
+				}
+				if full.RateLimitResetAt == nil {
+					full.RateLimitResetAt = a.RateLimitResetAt
+				}
+				if full.Extra == nil {
+					full.Extra = a.Extra
 				}
 				*a = full
 				return nil
@@ -481,7 +488,7 @@ func (p *Plugin) TestConfig(ctx context.Context, r *v1.TestConfigRequest) (*v1.T
 				return p.testResponse(start, false, err.Error(), meta), nil
 			}
 		}
-		if err := engine.RequestAccounts(request, c.ManualIDs); err != nil {
+		if err := engine.QueueChecks(request, c.ManualIDs, c.ForceCheck); err != nil {
 			meta["code"] = "manual_not_accepted"
 			return p.testResponse(start, false, err.Error(), meta), nil
 		}

@@ -121,7 +121,7 @@ function renderRecords(s) {
       records.set(id, {account_id: id, status: "unverified"});
     } else if (target &&
       ((previous.model && previous.model !== target.model) || (previous.expected && previous.expected !== target.expected))) {
-      records.set(id, {account_id: id, status: "unverified", hold: previous.hold, pending: previous.pending, changedModel: target.model});
+      records.set(id, {...previous, status: "unverified", analysis:null, changedModel: target.model});
     }
   }
   const rows = Array.from(records.values()).sort((a, b) => a.account_id - b.account_id);
@@ -156,9 +156,7 @@ function renderRecords(s) {
       const check = document.createElement("button");
       check.type="button";
       check.className="text-button single-check";
-      check.textContent="单独检测";
-      check.setAttribute("aria-label","单独检测账号 #"+id);
-      check.onclick=()=>runChecks([id]);
+      check.onclick=()=>runChecks([id],check.dataset.force==="true");
       const progress=document.createElement("progress");
       progress.max=3;
       progress.setAttribute("aria-label","采样进度");
@@ -191,9 +189,20 @@ function renderRecords(s) {
       label = "待自动检测";
       reason = "账号已恢复可调度，等待下一轮检查；上次：" + (record.reason || "跳过");
     }
+    const cooling=Date.parse(record.cooldown_until)>Date.now();
+    const force=!!record.auth_blocked || cooling;
+    if (cooling) {
+      label=record.quota_window && record.quota_window!=="rate" ? "额度冷却" : "等待重试";
+      reason=record.reason;
+      next=cooldownTime(record.cooldown_until)+(s.enabled?"后复测":"后解除冷却");
+    }
+    if (record.auth_blocked) {
+      label="认证失效";
+      next="等待账号更新";
+    }
     if (unsaved.has(id)) { label = "待保存"; reason = "已勾选，保存配置后加入自动检测"; next = "保存后开始"; }
     if (!sample && queued.has(id)) { label = "排队中"; next = "有空位后自动开始"; }
-    if (!sample && !record.hold && account?.status === "active" && !account.schedulable && saved.has(id)) {
+    if (!sample && !force && !record.hold && account?.status === "active" && !account.schedulable && saved.has(id)) {
       next = s.enabled ? "待插件复测；两轮通过后按恢复开关处理" : "等待手动复测；按恢复开关处理";
     }
     if (sample) {
@@ -201,11 +210,15 @@ function renderRecords(s) {
       if (sample.attempt > 1) label += ` · 重试 ${sample.attempt - 1}/2`;
       next = "正在检测";
     }
-    p.tag.className = "tag " + (sample ? "active" : record.status === "inconclusive" ? "uncertain" : record.status === "passed" && runtimeReady ? "good" : record.hold ? "bad" : "");
+    p.tag.className = "tag " + (sample ? "active" : cooling || record.status === "inconclusive" ? "uncertain" : record.status === "passed" && runtimeReady ? "good" : record.hold ? "bad" : "");
     row.dataset.cause=record.category||"";
     setText(p.tag, !sample && record.category && record.category!==label ? label+" · "+record.category : label);
+    p.check.dataset.force=String(force);
+    p.check.textContent=force?"强制检测":"单独检测";
+    p.check.setAttribute("aria-label",p.check.textContent+"账号 #"+id);
+    p.check.hidden=force && !!savedConfig.policy?.disable_force;
     p.check.disabled=busy||manualBusy||dirty||!runtimeReady||!!sample||!!s.group_sync_error||!saved.has(id);
-    p.check.title=dirty?"请先保存或撤销修改":"仅检测账号 #"+id;
+    p.check.title=dirty?"请先保存或撤销修改":(force?"跳过等待，仅检测账号 #":"仅检测账号 #")+id;
     p.progress.hidden=!sample;
     if(sample)p.progress.value=Math.max(0,(sample.index||1)-1);
     p.model.className = sample ? "reason" : "result-model";
@@ -241,6 +254,11 @@ function renderRecords(s) {
 }
 function shortModel(model){return String(model).replace(/^gpt-/i,"").replaceAll("-"," ");}
 function phaseName(phase){return {retry_wait:"等待重试",identity:"准备账号",connecting:"连接上游",receiving:"等待回答",reasoning:"正在生成",output:"接收回答"}[phase]||"正在检测";}
+function cooldownTime(value){
+  const minutes=Math.max(1,Math.ceil((Date.parse(value)-Date.now())/60000));
+  const days=Math.floor(minutes/1440), hours=Math.floor(minutes%1440/60);
+  return (days?days+" 天 ":"")+(hours?hours+" 小时 ":"")+(minutes%60?minutes%60+" 分钟":"");
+}
 function relativeTime(value){if(!value||value.startsWith("0001"))return "等待调度";const seconds=Math.ceil((new Date(value).getTime()-Date.now())/1000);if(seconds<=0)return "即将开始";if(seconds<60)return `${seconds} 秒后`;if(seconds<3600)return `约 ${Math.ceil(seconds/60)} 分钟后`;return `约 ${Math.ceil(seconds/3600)} 小时后`;}
 function nextAction(r,s=lastStatus,managedIDs){
   if(savedConfig.group_ids?.length&&s?.group_sync_error)return "等待分组同步确认；暂不恢复";

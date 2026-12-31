@@ -21,6 +21,7 @@
 <article><h3>实际识别分布</h3><div id="modelStats"></div></article>
 <article><h3>异常原因占比</h3><div id="causeStats"></div></article>
 </div>
+<div id="quotaCard"><h3>额度冷却</h3><div id="quotaStats"></div><div id="quotaSavings" class="hint"></div></div>
 <div id="costCard"><h3>今日成本 · 北京时间 08:00 重置</h3><div id="costStats"></div><progress id="costProgress" aria-label="今日请求预算占用" max="100" value="0"></progress><div id="spendStats" class="hint"></div></div>
 <details class="sub-panel"><summary>近期自动暂停与恢复</summary><div id="controlLog" class="log-list"></div></details>
 </section>
@@ -42,14 +43,21 @@
 <label>每月预估费用上限（元）<input id="monthly_limit" type="number" step="any" min="0" max="1000000000" required value="0"></label>
 </div><p class="hint">智能模式从 15 分钟开始，连续通过 3、10、20、50 轮时逐级翻倍。节省模式起始 30 分钟。失败和恢复沿用复测设置。上限填 0 表示关闭，Token 只计上游已上报用量，达到后停止新请求。</p>
 <label class="policy-option"><input id="disable_updates" type="checkbox"><span>关闭每日 GitHub 版本与指纹库检查</span></label><p class="hint" id="updateStatus"></p></details>
+<details id="quotaPanel" class="sub-panel"><summary>额度保护与智能重试</summary>
+<label class="policy-option"><input type="checkbox" id="disable_quota" data-inverse checked><span><strong>启用额度保护</strong><small>定时巡检跳过冷却中的账号，到期后自动复测。临时限流、上游故障和网络超时分别延长重试间隔。</small></span></label>
+<label class="policy-option"><input type="checkbox" id="ignore_quota_reset" data-inverse checked><span>优先使用上游额度重置时间</span></label>
+<div class="grid timing">
+<label>重置后缓冲（分钟）<input id="buffer_minutes" type="number" min="1" max="60" required value="5"></label>
+<label>未知重置时间时冷却（小时）<input id="fallback_hours" type="number" min="1" max="168" required value="5"></label>
+<label>临时限流首次等待（分钟）<input id="limit_minutes" type="number" min="1" max="60" required value="15"></label>
+</div>
+<label class="policy-option"><input type="checkbox" id="allow_bulk_retry" data-inverse checked><span>批量手动检测时跳过冷却账号</span></label>
+<label class="policy-option"><input type="checkbox" id="disable_force" data-inverse checked><span>允许单账号强制检测</span></label>
+<label class="policy-option"><input type="checkbox" id="forget_cooldown" data-inverse checked><span>插件重启后保留冷却时间</span></label>
+<p class="hint">认证失效后暂停采样，等待账号更新或单独强制检测。强制检测仍受请求预算限制。</p></details>
 <details id="policyPanel" class="sub-panel"><summary>调整并发、重试与请求预算</summary><div class="grid timing"><label>并行账号数<input id="concurrency" type="number" min="1" max="8" value="3" required><small>同时检测 1–8 个账号。</small></label><label>正常间隔（秒）<input id="normal_seconds" type="number" min="300" max="86400" value="1800" required></label><label>失败重试 / 恢复确认（秒）<input id="retry_seconds" type="number" min="60" max="86400" value="120" required></label><label>恢复确认最短间隔（秒）<input id="recovery_spacing_seconds" type="number" min="0" max="604800" value="0" required><small>0 延用失败重试间隔；1800 表示两轮恢复确认至少间隔 30 分钟。</small></label><label>暂停后的复测间隔（秒）<input id="quarantine_seconds" type="number" min="300" max="604800" value="21600" required></label><label>单次请求超时（秒）<input id="timeout_seconds" type="number" min="10" max="600" value="180" required></label><label>每日请求上限<input id="daily_requests" type="number" min="3" max="10000" value="2000" required><small>到达上限后等待预算重置。</small></label></div><label class="policy-option family-policy"><input id="family_match" type="checkbox"><span><strong>允许家族级匹配</strong><small>默认关闭。参考库家族（如 GPT）可能跨代、跨档位。开启后，同家族且预期模型位于前两名时可判为家族一致；这会放宽通过标准。</small></span></label></details><details class="sub-panel"><summary>部署与兼容信息</summary><label>状态目录<input id="data_dir" value="/app/data/sub2api-account-guard" required></label><p class="hint">API Key 账号需要本机凭据桥接，并支持 Responses API。OAuth 账号使用宿主提供的身份。未安装桥接时，可先监测 OAuth 账号。</p></details></section>
 <div class="actions"><span id="saveState" aria-live="polite" class="save-state" role="status">已保存</span><div><button id="discard" class="text-button" type="button">撤销修改</button><button id="save" type="button">保存修改</button><button id="startSetup" type="button" hidden>保存并开始首次检测</button></div></div>
 </fieldset></form></details></section>
-<section class="diagnostics-section"><details id="backupPanel"><summary>配置备份与还原</summary>
-<p class="hint">仅导出已保存的监测策略和账号 ID、模型、分组设置。导入时沿用本机连接和密钥，请先核对账号 ID。</p>
-<div class="backup-actions"><button type="button" class="secondary" id="exportConfig">导出 JSON</button><label>选择备份<input type="file" accept=".json,application/json" id="importFile"></label>
-<button type="button" id="applyBackup" disabled>载入草稿</button><button type="button" class="text-button" id="rollback" hidden>还原导入前配置为草稿</button></div><p id="backupDiff" role="status"></p>
-</details></section>
 <section class="diagnostics-section"><details id="auditPanel"><summary>操作审计</summary><input id="auditSearch" type="search" placeholder="搜索账号 ID、操作或原因" aria-label="搜索审计记录"><div id="auditLog" class="log-list"></div></details></section>
 <section class="diagnostics-section"><details id="diagnosticsPanel"><summary><span>活动记录与诊断</span><span class="summary-hint">需要时再查看</span></summary><div class="diagnostic-meta"><span>今日请求 <strong id="requestCount">0</strong><span id="budgetLimit"></span> · 每天 08:00 北京时间重置</span><span id="bankVersion"></span></div><label class="verbose-toggle"><input type="checkbox" id="showSamples">显示采样与检测记录</label><div id="events" class="events"></div><details id="historyPanel" class="sub-panel" hidden><summary>未监测的历史记录 <span id="historyCount">0</span></summary><p class="hint">已移除监测的账号仅保留历史，不计入当前监测与隔离统计。移除监测不会解除已有暂停。</p><div class="table-scroll"><table><thead><tr><th scope="col">账号</th><th scope="col">记录</th><th scope="col">原因</th><th scope="col">时间</th></tr></thead><tbody id="historyRecords"></tbody></table></div></details></details></section>
 <footer>上游凭据与原始回答不进入巡检记录。管理员访问密钥仅用于连接授权的管理端。</footer>

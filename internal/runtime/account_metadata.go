@@ -132,11 +132,13 @@ func applyAccountMetadata(info *v1.AccountInfo, a *guard.Account) error {
 		return errors.New("宿主范围内未找到该账号，保留当前调度状态")
 	}
 	var m struct {
-		ID              int64
-		UpdatedAt       time.Time
-		ExpiresAt       *time.Time
-		ParentAccountID *int64
-		Schedulable     *bool
+		ID               int64
+		UpdatedAt        time.Time
+		RateLimitResetAt *time.Time
+		Extra            map[string]any
+		ExpiresAt        *time.Time
+		ParentAccountID  *int64
+		Schedulable      *bool
 	}
 	if json.Unmarshal(info.MetadataJson, &m) != nil || m.ID != a.ID || m.UpdatedAt.IsZero() || m.Schedulable == nil {
 		return errors.New("宿主账号元数据缺少有效更新时间，保留当前调度状态")
@@ -145,6 +147,19 @@ func applyAccountMetadata(info *v1.AccountInfo, a *guard.Account) error {
 		return errors.New("账号在读取期间已变更，等待重新检测")
 	}
 	a.UpdatedAt = m.UpdatedAt.UTC().Format(time.RFC3339Nano)
+	if a.RateLimitResetAt == nil {
+		a.RateLimitResetAt = m.RateLimitResetAt
+	}
+	// Scoped account details may contain only weekly usage or identity.
+	// Fill missing usage fields without copying unrelated host metadata.
+	for _, key := range []string{"codex_usage_updated_at", "codex_5h_used_percent", "codex_5h_reset_at", "codex_5h_reset_after_seconds", "codex_7d_used_percent", "codex_7d_reset_at", "codex_7d_reset_after_seconds"} {
+		if value, ok := m.Extra[key]; ok && a.Extra[key] == nil {
+			if a.Extra == nil {
+				a.Extra = make(map[string]any)
+			}
+			a.Extra[key] = value
+		}
+	}
 	a.ExpiresAt = m.ExpiresAt
 	a.ParentID = m.ParentAccountID
 	return nil

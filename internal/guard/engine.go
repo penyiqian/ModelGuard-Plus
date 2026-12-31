@@ -67,6 +67,14 @@ func NewEngine(c Config, d *fingerprint.Detector, a Admin, p Probe) (*Engine, er
 		return nil, errors.New("同一状态目录不能用于不同 Sub2API 实例")
 	}
 	s.State.AdminURL = c.AdminURL
+	if c.Policy.ForgetCooldown || c.Policy.DisableQuota {
+		for _, r := range s.State.Records {
+			if !r.CooldownUntil.IsZero() {
+				r.CooldownUntil, r.NextAt, r.QuotaWindow = time.Time{}, time.Time{}, ""
+				r.QuotaObservedAt = time.Time{}
+			}
+		}
+	}
 	if err = s.Save(); err != nil {
 		s.Close()
 		return nil, err
@@ -201,10 +209,23 @@ func (e *Engine) tickTargets(ctx context.Context, now time.Time, selected []Targ
 			r = &Record{AccountID: t.AccountID, Model: t.Model, Expected: t.Expected, Status: "unverified"}
 			e.Store.State.Records[t.AccountID] = r
 		}
+		run := e.Store.State.Manual
+		bypass := force && run != nil && run.Status == "running" && run.ForceAccount == t.AccountID && !c.Policy.DisableForce
+		ignoreQuota := c.Policy.DisableQuota || bypass || (force && c.Policy.AllowBulkRetry)
+		if !ignoreQuota && now.Before(r.CooldownUntil) {
+			if force {
+				e.countSkip(now, 3)
+				return e.save()
+			}
+			r.NextAt = r.CooldownUntil
+			continue
+		}
+
 		if r.Model != t.Model || r.Expected != t.Expected {
 			// A new model needs fresh samples, but the pause belongs to the account.
 			*r = Record{
 				AccountID: t.AccountID, Model: t.Model, Expected: t.Expected, Status: "unverified",
+				QuotaObservedAt: r.QuotaObservedAt, AuthBlocked: r.AuthBlocked, AuthVersion: r.AuthVersion, CooldownUntil: r.CooldownUntil, QuotaWindow: r.QuotaWindow,
 				Hold: r.Hold, Pending: r.Pending, PausedAt: r.PausedAt, PauseUpdatedAt: r.PauseUpdatedAt,
 			}
 		}
@@ -229,6 +250,9 @@ func (e *Engine) tickTargets(ctx context.Context, now time.Time, selected []Targ
 		// must not starve the rest of the allowlist.
 		started := time.Now()
 		r.NextAt = now.Add(time.Duration(c.RetrySeconds) * time.Second)
+		if r.CooldownUntil.After(r.NextAt) {
+			r.NextAt = r.CooldownUntil
+		}
 		if err := e.save(); err != nil {
 			return err
 		}
@@ -261,6 +285,19 @@ func (e *Engine) tickTargets(ctx context.Context, now time.Time, selected []Targ
 			r.Analysis, r.Streak = nil, 0
 			r.Category = failureCategory("", r.Reason)
 			return e.save()
+		}
+		if r.AuthBlocked {
+			if a.UpdatedAt != "" && a.UpdatedAt != r.AuthVersion {
+				r.AuthBlocked, r.AuthVersion = false, ""
+			} else if !bypass {
+				r.NextAt = now.Add(15 * time.Minute)
+				return e.save()
+			}
+		}
+		if !ignoreQuota {
+			if q := a.quota(now, r, e.Config.Policy); q.window != "" {
+				return e.skipQuota(r, q, now, 3)
+			}
 		}
 		if r.Pending {
 			r.Pending = false
@@ -389,6 +426,12 @@ func (e *Engine) tickTargets(ctx context.Context, now time.Time, selected []Targ
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if recorder.quota.window != "" && !e.Config.Policy.DisableQuota {
+			done := time.Now().UTC()
+			r.CheckedAt = done
+			return e.skipQuota(r, recorder.quota, done, remaining)
+		}
+		previousCategory := r.Category
 		if err != nil {
 			r.RecoveryPasses = 0
 			r.CheckedAt = time.Now().UTC()
@@ -400,6 +443,15 @@ func (e *Engine) tickTargets(ctx context.Context, now time.Time, selected []Targ
 			r.Reason = err.Error()
 			r.Streak, r.Analysis = 0, nil
 			r.Category = failureCategory("blocked", r.Reason)
+			var configErr *ProbeConfigurationError
+			if errors.As(err, &configErr) && configErr.StatusCode == 401 {
+				r.AuthBlocked, r.AuthVersion = true, a.UpdatedAt
+				r.NextAt = r.CheckedAt.Add(15 * time.Minute)
+				r.Reason += "，等待账号更新或强制检测"
+			}
+			if r.CooldownUntil.After(r.NextAt) {
+				r.NextAt = r.CooldownUntil
+			}
 			e.Store.logRound(r, started)
 			if saved := e.save(); saved != nil {
 				return saved
@@ -428,9 +480,23 @@ func (e *Engine) tickTargets(ctx context.Context, now time.Time, selected []Targ
 		}
 		r.Analysis = analysis
 		done := time.Now().UTC()
+		priorCooldown, priorWindow := r.CooldownUntil, r.QuotaWindow
+		r.AuthBlocked, r.AuthVersion = false, ""
+		r.CooldownUntil, r.QuotaWindow = time.Time{}, ""
 		pause := Transition(r, verdict, reason, done, c)
 		if verdict == "unavailable" && recorder.cooldown.After(r.NextAt) {
 			r.NextAt = recorder.cooldown
+		}
+		if (r.Status == StatusUnavailable || r.Status == StatusInconclusive) && !c.Policy.DisableQuota {
+			r.backoff(previousCategory, c.Policy)
+			if priorCooldown.After(done) {
+				if priorCooldown.After(r.NextAt) {
+					r.NextAt = priorCooldown
+				}
+				r.CooldownUntil, r.QuotaWindow = r.NextAt, priorWindow
+			}
+		} else {
+			r.RetryStep = 0
 		}
 		e.Store.logRound(r, started)
 		e.Store.Event(a.ID, "check", fmt.Sprintf("%s: %s", verdict, reason), done)

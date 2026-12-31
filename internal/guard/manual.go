@@ -16,6 +16,10 @@ func (e *Engine) RequestManual(id string) error {
 
 // Nil means an explicit full run. A stale or empty subset must never expand.
 func (e *Engine) RequestAccounts(id string, ids []int64) error {
+	return e.QueueChecks(id, ids, false)
+}
+
+func (e *Engine) QueueChecks(id string, ids []int64, force bool) error {
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
 	if e.stopped.Load() || e.Suspended.Load() {
@@ -46,8 +50,16 @@ func (e *Engine) RequestAccounts(id string, ids []int64) error {
 	if len(e.manualQueue) > 0 || !e.ManualBusy.CompareAndSwap(false, true) {
 		return errors.New("已有检测任务正在执行")
 	}
+	var forceAccount int64
+	if force {
+		if len(ids) != 1 || e.Config.Policy.DisableForce {
+			e.ManualBusy.Store(false)
+			return errors.New("仅允许为已开启强制检测的单个账号跳过冷却")
+		}
+		forceAccount = ids[0]
+	}
 	previous := e.Store.State.Manual
-	e.Store.State.Manual = &ManualRun{ID: id, Status: "queued", Total: len(targets), RequestedAt: time.Now().UTC(), Message: "已排队；有空闲名额时立即开始"}
+	e.Store.State.Manual = &ManualRun{ID: id, ForceAccount: forceAccount, Status: "queued", Total: len(targets), RequestedAt: time.Now().UTC(), Message: "已排队；有空闲名额时立即开始"}
 	if err := e.save(); err != nil {
 		e.Store.State.Manual = previous
 		e.ManualBusy.Store(false)
@@ -55,7 +67,11 @@ func (e *Engine) RequestAccounts(id string, ids []int64) error {
 		return err
 	}
 	for _, t := range targets {
-		e.Store.Event(t.AccountID, "manual_check", "手动检测已入队", time.Now().UTC())
+		if force {
+			e.Store.Event(t.AccountID, "forced_check", "单账号强制检测已入队", time.Now().UTC())
+		} else {
+			e.Store.Event(t.AccountID, "manual_check", "手动检测已入队", time.Now().UTC())
+		}
 	}
 	e.lastManual = id
 	e.manualTargets = targets
@@ -85,6 +101,11 @@ func (e *Engine) manualResultLocked(run *ManualRun, t Target, err error) {
 	}
 	run.Completed++
 	r := e.Store.State.Records[t.AccountID]
+	if err == nil && r != nil && (r.CooldownUntil.After(run.RequestedAt) || r.AuthBlocked) && (r.Status == StatusSkipped || r.CheckedAt.Before(run.RequestedAt)) {
+		run.Skipped++
+		e.markStateDirtyLocked()
+		return
+	}
 	if err != nil || recordNeedsAttention(r) {
 		run.Errors++
 	}
@@ -145,6 +166,7 @@ func (e *Engine) runManual(ctx context.Context, id string) {
 	targets := e.targetsLocked()
 	if queued := e.Store.State.Manual; queued != nil && queued.ID == id && queued.Status == "queued" {
 		run.RequestedAt = queued.RequestedAt
+		run.ForceAccount = queued.ForceAccount
 		targets = e.manualTargets
 	}
 	targets = append([]Target(nil), targets...)

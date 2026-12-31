@@ -57,7 +57,7 @@ async function testSavedConnection(){
   // Read current committed config, clear only its nonce, and leave UI drafts alone.
   const current=await send("config.load");
   if(current.config?.manual_request_id||current.config?.stop_request_id){
-    const config={...current.config,manual_request_id:"",manual_ids:null,stop_request_id:""};
+    const config={...current.config,manual_request_id:"",manual_ids:null,force_check:false,stop_request_id:""};
     const saved=await send("config.save",{config});
     savedConfig.manual_request_id=saved.config?.manual_request_id||"";
     savedConfig.stop_request_id=saved.config?.stop_request_id||"";
@@ -102,7 +102,7 @@ async function pruneDeleted(status, sequence, epoch) {
   stateEpoch++;
   updateControls();
   try {
-    const next = {...config, targets, manual_request_id:"",manual_ids:null, stop_request_id:""};
+    const next = {...config, targets, manual_request_id:"",manual_ids:null,force_check:false, stop_request_id:""};
     if (config.providers) {
       next.providers = {...config.providers};
       for (const id of removed) delete next.providers[id];

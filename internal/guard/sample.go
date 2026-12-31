@@ -23,6 +23,7 @@ type sampleRecorder struct {
 	probe    Probe
 	index    int
 	cooldown time.Time
+	quota    quotaLimit
 }
 type recordedSample struct {
 	recorder *sampleRecorder
@@ -104,8 +105,11 @@ func (p *recordedSample) Sample(ctx context.Context, externalProgress func(Sampl
 		}
 	}
 	var httpErr *UpstreamHTTPError
-	if errors.As(err, &httpErr) && httpErr.RetryAfter > 0 {
-		recorder.cooldown = time.Now().UTC().Add(httpErr.RetryAfter)
+	if errors.As(err, &httpErr) {
+		recorder.quota = httpErr.quota
+		if httpErr.RetryAfter > 0 {
+			recorder.cooldown = time.Now().UTC().Add(httpErr.RetryAfter)
+		}
 	}
 	outcome := "完成"
 	if err != nil {

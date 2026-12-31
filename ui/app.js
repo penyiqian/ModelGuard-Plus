@@ -38,7 +38,7 @@ $("stopNow").onclick=async()=>{
   try{
     // Stop is an explicit command; preserve both committed settings and UI drafts.
     const current=await send("config.load");
-    const config={...current.config,manual_request_id:"",manual_ids:null,stop_request_id:crypto.randomUUID()};
+    const config={...current.config,manual_request_id:"",manual_ids:null,force_check:false,stop_request_id:crypto.randomUUID()};
     await send("config.save",{config});
     savedConfig.manual_request_id="";
     savedConfig.stop_request_id=config.stop_request_id;
@@ -136,7 +136,7 @@ async function confirmedMembership() {
   if (membershipUnconfirmed(status)) throw new Error("账号同步未完成，请刷新后重试");
   return status;
 }
-async function runChecks(ids=null){
+async function runChecks(ids=null,force=false){
   if(ids && dirty){message("请先保存或撤销当前修改，再单独检测",true);return;}
   if(busy||manualBusy||!runtimeReady||lastStatus?.runtime_error)return;
   if(!$("configForm").reportValidity())return;
@@ -173,10 +173,10 @@ async function runChecks(ids=null){
     }
     // Load the committed host config; do not overwrite it with stale UI state.
     const current=await send("config.load");
-    const config={...current.config,manual_request_id:crypto.randomUUID(),manual_ids:ids,stop_request_id:""};
+    const config={...current.config,manual_request_id:crypto.randomUUID(),manual_ids:ids,force_check:force,stop_request_id:""};
     const saved=await send("config.save",{config});
     const committed=saved.config||(await send("config.load")).config;
-    if(committed.manual_request_id!==config.manual_request_id||JSON.stringify(committed.manual_ids??null)!==JSON.stringify(ids)){
+    if(!!committed.force_check!==force||committed.manual_request_id!==config.manual_request_id||JSON.stringify(committed.manual_ids??null)!==JSON.stringify(ids)){
       throw new Error("宿主未确认本次检测范围，请刷新后重试");
     }
     fill(committed);
