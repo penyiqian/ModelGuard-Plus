@@ -183,6 +183,36 @@ test('expanding groups scopes the command to confirmed new members only',async t
   assert.deepEqual(Array.from(command.config.manual_ids),[2]);
 });
 
+test('retrying discovery before expanding a group excludes previously monitored members', async t => {
+  const targets = [1, 2, 3].map(account_id => ({
+    account_id, enabled:true, model:'gpt-6.3-astra', expected:'gpt-6.3-astra'
+  }));
+  const accounts = targets.map(({account_id:id}) => ({
+    id, name:'组员 ' + id, type:'oauth', supported:true, status:'active', schedulable:true,
+    group_ids:[id === 3 ? 2 : 1]
+  }));
+  const {dom,w,calls} = await setup({
+    config:{targets:[],group_ids:[1],group_model:'gpt-6.3-astra',group_expected:'gpt-6.3-astra'},
+    state:{accounts,targets:[],configured_targets:[],group_ids:[1],group_sync_error:'HTTP 503'},
+    respond({m,state,config,response}) {
+      if (m.type !== 'config.test' || config.manual_request_id) return;
+      state.group_sync_error = '';
+      state.group_ids = config.group_ids;
+      state.targets = config.group_ids.includes(2) ? targets : targets.slice(0,2);
+      response.result.status_json = JSON.stringify({...state,diagnostic:{kind:'connection'}});
+    }
+  });
+  t.after(() => dom.window.close());
+  const groups = w.document.getElementById('group_ids');
+  groups.value = '1, 2';
+  groups.dispatchEvent(new w.Event('input',{bubbles:true}));
+  w.document.getElementById('runNow').click();
+  await tick();
+  const commands = calls.filter(c => c.type === 'config.save' && c.config.manual_request_id);
+  assert.equal(commands.length,1);
+  assert.deepEqual(Array.from(commands[0].config.manual_ids),[3]);
+});
+
 for (const scenario of ['failed sync', 'initial sync', 'sync still failing', 'invisible old account']) {
   test('adding an account never widens the manual run during ' + scenario, async t => {
     const accounts = [1,2,3].map(id => ({
